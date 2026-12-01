@@ -1,6 +1,7 @@
 // Exact PostgreSQL summaries: raw attendance/profile rows never leave the DB.
 // Classification tokens still use the shared, source-compatible JS definition.
 import {analyticsContext,defaults,todaySG} from './domain.js';
+import { CANONICAL_COUNTING_RULE } from "../shared/canonical-totals.js";
 import {sessionDomains,PROGRAMME_DOMAINS} from './programme-domains.js';
 import {activityDomains} from '../shared/activity-domains.js';
 import {programmeDiagnostics} from '../shared/programme-diagnostics.js';
@@ -77,6 +78,31 @@ export async function sqlDashboard(db,settings,filters={},now=todaySG(),compare=
  SUM(entries) "seniorAttendance",COUNT(*) FILTER(WHERE p.sessions>1) repeat,COUNT(*) FILTER(WHERE p.programmes>1) "multiProgramme",COUNT(*) FILTER(WHERE (p.domains & (p.domains-1))<>0) "multiDomain",
  COUNT(*) FILTER(WHERE p.first_observed) "firstObserved"
  FROM people p JOIN persons person ON person.person_key=p.participant_id CROSS JOIN input GROUP BY p.kind,p.key),
+ canonical_attended AS (SELECT COUNT(*) entries,
+   COUNT(*) FILTER (WHERE (h.d->>'age')::numeric >= (cfg->>'seniorAge')::numeric) "seniorEntries",
+   COUNT(DISTINCT h.session_key) "sessionsAttended",
+   COUNT(DISTINCT h.programme_id) "programmesAttended",
+   COUNT(DISTINCT h.participant_id) "allAges",
+   COUNT(DISTINCT h.participant_id) FILTER (WHERE (h.d->>'age')::numeric >= (cfg->>'seniorAge')::numeric) "uniqueSeniors",
+   COUNT(DISTINCT h.session_key) FILTER (WHERE h.domain_bits=0) "unclassifiedSessionsAttended",
+   MIN(h.date) "from", MAX(h.date) "to"
+  FROM history h CROSS JOIN input
+  WHERE h.layer='official' AND h.date<=q->>'now' AND (COALESCE(q->>'from','')='' OR h.date>=q->>'from') AND (COALESCE(q->>'to','')='' OR h.date<=q->>'to')),
+ canonical_delivered AS (SELECT COUNT(DISTINCT id) "sessionsDelivered",
+   COUNT(DISTINCT programme_id) "programmesDelivered",
+   COUNT(DISTINCT id) FILTER (WHERE jsonb_array_length(domains)=0) "unclassifiedSessionsDelivered"
+  FROM sm CROSS JOIN input
+  WHERE official AND date<=q->>'now' AND (COALESCE(q->>'from','')='' OR date>=q->>'from') AND (COALESCE(q->>'to','')='' OR date<=q->>'to')),
+ canonical AS (SELECT a.entries,a."seniorEntries",a."sessionsAttended",d."sessionsDelivered",
+   d."sessionsDelivered"-a."sessionsAttended" "sessionsWithNoAttendance",
+   a."programmesAttended",d."programmesDelivered",
+   (SELECT COUNT(*) FROM programmes_meta p WHERE NOT EXISTS(SELECT 1 FROM sm WHERE programme_id=p.id) OR EXISTS(SELECT 1 FROM sm WHERE programme_id=p.id AND official)) "programmesCatalogue",
+   (SELECT COUNT(*) FROM persons) "participantRecords",
+   a."allAges" "uniqueAllAges",a."uniqueSeniors",
+   a."allAges"-a."uniqueSeniors" "uniqueUnder60OrMissingAge",
+   a."unclassifiedSessionsAttended",d."unclassifiedSessionsDelivered",
+   a."from" "coverageFrom",a."to" "coverageTo"
+  FROM canonical_attended a CROSS JOIN canonical_delivered d),
  summaries AS (SELECT c.kind,c.key,(to_jsonb(c)-'kind'-'key')||COALESCE(to_jsonb(p)-'kind'-'key','{}') AS stats FROM counts c LEFT JOIN people_counts p USING(kind,key))
  SELECT (SELECT COALESCE(jsonb_agg(to_jsonb(s)),'[]') FROM summaries s) groups,
  (SELECT jsonb_build_object('from',MIN(date),'to',MAX(date)) FROM raw_history) coverage,
@@ -85,10 +111,15 @@ export async function sqlDashboard(db,settings,filters={},now=todaySG(),compare=
  (SELECT jsonb_build_object('unclassifiedDomainSessions',COUNT(*) FILTER(WHERE jsonb_array_length(domains)=0),'futureSessions',COUNT(*) FILTER(WHERE date>q->>'now'),'missingVenue',COUNT(*) FILTER(WHERE COALESCE(venue,'')='')) FROM sm CROSS JOIN input WHERE official) session_quality,
  (SELECT COALESCE(jsonb_agg(jsonb_build_object('id',p.id,'name',p.name,'domain',p.domain,'key',p.programme_key)),'[]') FROM programmes_meta p WHERE NOT EXISTS(SELECT 1 FROM sm WHERE programme_id=p.id) OR EXISTS(SELECT 1 FROM sm WHERE programme_id=p.id AND official)) programmes,
  (SELECT COALESCE(jsonb_agg(race ORDER BY race),'[]') FROM (SELECT DISTINCT d->>'race' race FROM persons WHERE d?'race') r) races,
+ (SELECT row_to_json(c) FROM canonical c) canonical,
  ${q.overview?`(SELECT COALESCE(jsonb_agg(jsonb_build_object('id',programme_id,'bits',bits)),'[]') FROM (SELECT programme_id,bit_or(domain_bits) bits FROM selected WHERE layer='${performanceLayer}' AND period='current' GROUP BY programme_id) x)`:"'[]'::jsonb"} programme_domains`,params);
  const zero=analyticsContext({participants:[],sessions:[],programmes:[],attendance:[]},settings,filters,now);
  const summaryFor=(row)=>{
   const s={...zero.summary,...row};
+  // Canonical totals live only on the top-level summary, never on a
+  // per-month / per-programme / per-domain group: the zero template
+  // carries an empty-data canonical object that must not leak into groups.
+  delete s.canonical;
   for(const key of Object.keys(s))if(key.startsWith('risk'))delete s[key];
   for(const key of Object.keys(s))if(s[key]===null&&!['malePct','minorityPct','repeatRate'].includes(key))s[key]=0;
   s.malePct=s.knownGender?s.male/s.knownGender*100:null;s.minorityPct=s.knownRace?s.minority/s.knownRace*100:null;
@@ -98,6 +129,29 @@ export async function sqlDashboard(db,settings,filters={},now=todaySG(),compare=
  };
  const group=(kind)=>result.groups.filter(r=>r.kind===kind).map(r=>({label:r.key,...summaryFor(r.stats)}));
  const summary=summaryFor(result.groups.find(r=>r.kind==='current')?.stats||{}),coverage=context?result.coverage:result.eligible_coverage;
+ // Canonical totals, from the unfiltered-by-audience canonical CTEs
+ // above — the same period anchor the JS engine computes in
+ // server/domain.js, so both engines agree exactly (see tests/egress).
+ const c = result.canonical || {};
+ summary.canonical = {
+   scope: { from: filters.from || null, to: filters.to || null, seniorAge: settings.seniorAge },
+   coverage: { from: c.coverageFrom ?? null, to: c.coverageTo ?? null },
+   entries: Number(c.entries || 0),
+   seniorEntries: Number(c.seniorEntries || 0),
+   sessionsAttended: Number(c.sessionsAttended || 0),
+   sessionsDelivered: Number(c.sessionsDelivered || 0),
+   sessionsWithNoAttendance: Number(c.sessionsWithNoAttendance || 0),
+   programmesAttended: Number(c.programmesAttended || 0),
+   programmesDelivered: Number(c.programmesDelivered || 0),
+   programmesCatalogue: Number(c.programmesCatalogue || 0),
+   participantRecords: Number(c.participantRecords || 0),
+   uniqueAllAges: Number(c.uniqueAllAges || 0),
+   uniqueSeniors: Number(c.uniqueSeniors || 0),
+   uniqueUnder60OrMissingAge: Number(c.uniqueUnder60OrMissingAge || 0),
+   unclassifiedSessionsAttended: Number(c.unclassifiedSessionsAttended || 0),
+   unclassifiedSessionsDelivered: Number(c.unclassifiedSessionsDelivered || 0),
+   countingRule: CANONICAL_COUNTING_RULE,
+ };
  const report={...zero,summary,coverage,period:{from:filters.from||coverage.from||'',to:filters.to||now,now},quality:{...result.person_quality,...result.session_quality},options:{domains:[...PROGRAMME_DOMAINS],programmes:result.programmes.map(({id,name})=>({id,name})),races:result.races}};
  if(!q.overview){const prior=result.groups.find(r=>r.kind==='previous');if(compare)report.previous=prior?{...summaryFor(prior.stats),from:q.prevFrom,to:q.prevTo}:null;return report;}
  const programmeMap=new Map(result.programmes.map(p=>[String(p.key),p])),domainMap=new Map(result.programme_domains.map(p=>[String(p.id),p.bits]));

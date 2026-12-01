@@ -8,6 +8,12 @@ import { patternLabel } from "./patterns.js";
 import { engagementOptions, summariseEngagement } from '../shared/engagement-depth.js';
 import { locationDefaults, locatedPerson } from "./location-model.js";
 import { sessionEventTypes, UNCLASSIFIED } from "./event-types.js";
+import {
+  DOMAIN_NON_ADDITIVE_NOTE,
+  UNCLASSIFIED_LABEL,
+  countCanonicalTotals,
+  primaryDomainForSession,
+} from "../shared/canonical-totals.js";
 const fail = (m) => Object.assign(Error(m), { status: 400 });
 const pct = (a, b) => (b ? Math.round((a / b) * 1000) / 10 : null);
 export function validateEventQuery(input = {}) {
@@ -77,11 +83,20 @@ export function validateEventQuery(input = {}) {
   return q;
 }
 export function eventTypeReport(state, input = {}, now = todaySG(), combined = false) {
+  // Canonical totals are the official-period anchor shared with Overview,
+  // so they are computed from the data *before* performance-scope
+  // reporting rules narrow this report's programmes/domains.
+  const canonicalSource = state.data;
   state={...state,data:performanceData(state.data)};
   if(combined)state={...state,data:combinedDomainData(state.data,state.settings)};
   const q = validateEventQuery(input),
     settings = { ...defaults, ...state.settings },
     minimum = settings.staffAnalysisFull ? 0 : Math.max(5, settings.privacyMinimum || 5);
+  const canonical = countCanonicalTotals(
+    canonicalSource,
+    { from: q.from, to: q.to, seniorAge: settings.seniorAge, now },
+    settings,
+  );
   const data = materializeProfiles(state.data, state.profiles || []);
   const clients = clientPopulation(
     {
@@ -220,6 +235,18 @@ export function eventTypeReport(state, input = {}, now = todaySG(), combined = f
     ranks = new Map();
   const total = bucket("Total");
   if(combined)for(const domain of PROGRAMME_DOMAINS){domainBuckets.set(domain,bucket(domain));typeBuckets.set(domain,bucket(domain));}
+  // Primary-domain buckets: each session belongs to exactly one, so
+  // these rows add up for sessions and entries (see
+  // shared/canonical-totals.js). Unique people can still overlap.
+  const primaryBuckets = new Map();
+  if (combined)
+    for (const label of [...PROGRAMME_DOMAINS, UNCLASSIFIED_LABEL])
+      primaryBuckets.set(label, bucket(label));
+  const primaryOf = (s) =>
+    combined
+      ? primaryDomainForSession(s, programmes.get(s.programmeId), settings) ||
+        UNCLASSIFIED_LABEL
+      : null;
   const addSession = (b, s) => {
     b.sessionIds.add(s.id);
     b.programmeIds.add(s.programmeId);
@@ -231,6 +258,7 @@ export function eventTypeReport(state, input = {}, now = todaySG(), combined = f
     if(!selectedSessions.has(s.id))continue;
     addSession(total,s);
     for(const label of domains){if(!domainBuckets.has(label))domainBuckets.set(label,bucket(label));addSession(domainBuckets.get(label),s);}
+    if(combined)addSession(primaryBuckets.get(primaryOf(s)),s);
     if(!combined||domains.includes(rankDomain)){
       if(!ranks.has(s.programmeId))ranks.set(s.programmeId,{...bucket(programme.name),id:s.programmeId,domain,eventTypes:new Set()});
       const rank=ranks.get(s.programmeId);addSession(rank,s);for(const label of labels)rank.eventTypes.add(label);
@@ -254,6 +282,7 @@ export function eventTypeReport(state, input = {}, now = todaySG(), combined = f
       const domains=combined?sourceLabels(s):[domain], labels=labelsFor(s);
       attach(total,pid,s);
       for(const label of domains)attach(domainBuckets.get(label),pid,s);
+      if(combined)attach(primaryBuckets.get(primaryOf(s)),pid,s);
       if(!combined||domains.includes(rankDomain))attach(ranks.get(s.programmeId),pid,s);
       for(const label of labels){attach(typeBuckets.get(label),pid,s);if(!combined)attach(matrix.get(domain).get(label),pid,s);}
     }
@@ -291,6 +320,13 @@ export function eventTypeReport(state, input = {}, now = todaySG(), combined = f
         small(unique) ||
         small(total.people.size - unique) ||
         (ratesAvailable && small(cohort.length - unique));
+    // Sessions in this bucket with attendance by the bucket's cohort.
+    // (The total's sessionsAttended, set after stats(), counts attendance
+    // by anyone — the delivered-vs-attended reconciliation figure.)
+    const attendedSessionIds = new Set();
+    for (const pgs of b.people.values())
+      for (const ids of pgs.values())
+        for (const id of ids) attendedSessionIds.add(id);
     const repeatSafe =
       !suppressed && !small(repeat) && !small(opportunity - repeat);
     return {
@@ -301,6 +337,7 @@ export function eventTypeReport(state, input = {}, now = todaySG(), combined = f
           last: lastHistory.get(p.id) ?? null,
         })), engagementAnchor, engagementConfig) : null,
       sessions: b.sessionIds.size,
+      sessionsAttended: suppressed ? null : attendedSessionIds.size,
       programmes: b.programmeIds.size,
       suppressed,
       unique: suppressed ? null : unique,
@@ -334,6 +371,31 @@ export function eventTypeReport(state, input = {}, now = todaySG(), combined = f
           : null,
     };
   };
+  // One primary domain per programme: the most frequent primary among
+  // its selected sessions (ties break in canonical domain order, with
+  // Unclassified last), so the primary-domain programme column adds up
+  // to programmes delivered instead of overlapping like the assignment
+  // view.
+  if (combined) {
+    const primaryCounts = new Map();
+    for (const s of sessions) {
+      if (!selectedSessions.has(s.id)) continue;
+      const label = primaryOf(s);
+      if (!primaryCounts.has(s.programmeId))
+        primaryCounts.set(s.programmeId, new Map());
+      const counts = primaryCounts.get(s.programmeId);
+      counts.set(label, (counts.get(label) || 0) + 1);
+    }
+    for (const b of primaryBuckets.values()) b.programmeIds = new Set();
+    for (const [programmeId, counts] of primaryCounts) {
+      let best = null;
+      for (const label of [...PROGRAMME_DOMAINS, UNCLASSIFIED_LABEL]) {
+        const count = counts.get(label) || 0;
+        if (!best || count > best.count) best = { label, count };
+      }
+      if (best) primaryBuckets.get(best.label).programmeIds.add(programmeId);
+    }
+  }
   const protect = (bs, includeEngagement = false) => {
     const rows = [...bs.values()].map(b => stats(b, includeEngagement));
     // Withhold other additive cells when one suppressed cell could be recovered.
@@ -341,6 +403,7 @@ export function eventTypeReport(state, input = {}, now = todaySG(), combined = f
       for (const r of rows) {
         r.unique = null;
         r.attendance = null;
+        r.sessionsAttended = null;
         r.rate = null;
         r.repeat = null;
         r.opportunity = null;
@@ -358,6 +421,7 @@ export function eventTypeReport(state, input = {}, now = todaySG(), combined = f
   };
   const domains = protect(domainBuckets),
     types = protect(typeBuckets, true),
+    primaryDomains = combined ? protect(primaryBuckets) : [],
     rankRows = protect(ranks)
       .map((r, i) => {
         const source = [...ranks.values()][i];
@@ -379,10 +443,19 @@ export function eventTypeReport(state, input = {}, now = todaySG(), combined = f
   for (const [domain, bs] of matrix)
     for (const row of protect(bs)) cells.push({ domain, ...row });
   const totalStats = stats(total);
+  // Delivered vs attended on the total itself: this is the +44-session
+  // gap against Overview, which counts only sessions with attendance.
+  // This is cohort-based (sessions with attendance by the selected
+  // population); the anyone-based gap is in `canonical`.
+  totalStats.sessionsWithNoAttendance = totalStats.suppressed
+    ? null
+    : totalStats.sessions - (totalStats.sessionsAttended ?? 0);
   if (types.some((t) => t.suppressed))
     for (const key of [
       "unique",
       "attendance",
+      "sessionsAttended",
+      "sessionsWithNoAttendance",
       "repeat",
       "opportunity",
       "repeatRate",
@@ -531,11 +604,13 @@ export function eventTypeReport(state, input = {}, now = todaySG(), combined = f
         ? cohort.length
         : null,
     total: totalStats,
+    canonical,
     domains,
+    primaryDomains,
     types,
     matrix: cells,
     programmeClassifications: rankRows.map(r => ({
-      id: r.id, name: r.label, primaryDomain: r.sourceDomain||r.domain, subDomains: r.eventTypes,combinedDomains:r.combinedDomains,
+      id: r.id, name: r.label, primaryDomain: r.combinedDomains?.[0] || r.domain, sourceDomain: r.sourceDomain, subDomains: r.eventTypes,combinedDomains:r.combinedDomains,
       sessions: r.sessions, attendance:r.attendance, unique: r.unique, repeat: r.repeat, averageSessions: r.averageSessions,
       opportunity: r.opportunity, repeatRate: r.repeatRate, rate: r.rate,
     })),
@@ -563,7 +638,7 @@ export function eventTypeReport(state, input = {}, now = todaySG(), combined = f
       : "More participant feedback is required to assess programme alignment.",
     alignmentRows,
     limitations: [
-      ...(combined?["Programmes may belong to more than one domain. Domain totals may overlap. Raw AAP Domain and Event Type remain unchanged; only recognised domains and approved exact aliases contribute."]:[]),
+      ...(combined?[DOMAIN_NON_ADDITIVE_NOTE,"Raw AAP Domain and Event Type remain unchanged; only recognised domains and approved exact aliases contribute."]:[]),
       "Engagement depth counts distinct sessions in this period/filter within each Event Type. Registered-client depth includes the eligible client cohort for each type; attendance-only depth includes attendees of that type. Event Types overlap; neither their counts nor segment totals can be added across types. No recorded history is not proof that someone never attended. Recency uses full-history latest attendance through the coverage end date, independent of the selected period or Event Type, and does not change active/inactive rules.",
       "Event Type totals overlap; do not sum category totals.",
       "Unique reach counts Member IDs attending qualifying delivered sessions.",

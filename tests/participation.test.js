@@ -146,3 +146,35 @@ test("selecting an earlier month or shorter period does not reset the all-histor
   );
   assert.equal(r.summary.asOf, "2026-11-03");
 });
+
+test("monthly table has senior-only columns, flags the current month partial, and marks months with no data", () => {
+  const data = fixture(),
+    r = participationReport(data, defaults, filters, "2026-11", "2026-11-04");
+  // November: A, B, D are seniors; C is 19. Senior column must match
+  // the Overview chart definition, all-ages Unique must be higher.
+  assert.equal(r.monthSummary.unique, 4);
+  assert.equal(r.monthSummary.seniorUnique, 3);
+  assert.equal(r.monthSummary.seniorMale, 1);
+  assert.equal(r.monthSummary.seniorMinority, 1);
+  assert.equal(r.monthSummary.sessions, 4);
+  const november = r.monthly.find((m) => m.month === "2026-11");
+  assert.equal(november.hasData, true);
+  assert.equal(november.partial, true, "current month runs to today only");
+  assert.equal(november.seniorUnique, 3);
+  assert.equal(r.coverage.from, "2026-10-01");
+  assert.equal(r.coverage.to, "2026-11-03");
+  assert.match(r.definitions.coverage, /no imported attendance/);
+  // September is inside the selected period but has no attendance rows:
+  // it must be flagged as missing, not rendered as a zero month.
+  const wide = participationReport(
+    data,
+    defaults,
+    { from: "2026-09-01", to: "2026-11-04" },
+    "2026-11",
+    "2026-11-04",
+  );
+  const september = wide.monthly.find((m) => m.month === "2026-09");
+  assert.equal(september.hasData, false);
+  assert.equal(september.unique, 0);
+  assert.equal(september.partial, false);
+});

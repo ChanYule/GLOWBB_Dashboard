@@ -3,6 +3,11 @@ import { api, currentCentre } from "./api";
 import type { Dashboard, Programme, User } from "./types";
 import type { EventReport } from "./event-types-ui";
 import { PROGRAMME_DOMAINS } from "../shared/activity-domains.js";
+import {
+  DOMAIN_NON_ADDITIVE_NOTE,
+  PRIMARY_DOMAIN_NOTE,
+} from "../shared/canonical-totals.js";
+import { CanonicalTotalsStrip } from "./canonical-totals";
 import { populations } from "../shared/participation-compat.js";
 import { ProgrammeClassificationTable } from "./programme-classification-table";
 import { HorizontalRankingChart } from "./chart-system";
@@ -59,6 +64,13 @@ export function ProgrammeDomainAnalysis({
   patterns = false,
 }: Props) {
   const [rankingView,setRankingView] = useState("table");
+  // Domain view: overlapping assignments (the existing view — one
+  // session can carry several domains, so rows do not add up) or
+  // primary domain only (each session under exactly one primary domain,
+  // so sessions and entries add up to the canonical total).
+  const [domainView, setDomainView] = useState<"assignments" | "primary">(
+    "assignments",
+  );
   const [q, setQ] = useState<Record<string, string>>({
     scope: initial.scope || (patterns ? "clients" : "overall"),
     target: initial.target || (patterns ? "all" : "senior"),
@@ -128,7 +140,7 @@ export function ProgrammeDomainAnalysis({
     setLoading(true);
     api<Report>("/api/programme-domains/report?" + query, {
       signal: c.signal,
-      reuseForMs: 15000,
+      reuseForMs: 60000,
     })
       .then((r) => {
         setReport(r);
@@ -166,8 +178,19 @@ export function ProgrammeDomainAnalysis({
       const data = await api<Dashboard>("/api/dashboard?" + search);
       const programme = data.programmes.find((p) => p.id === id);
       if (programme) setDetail({ programme, data });
-      else
-        setError("No programme detail is available in the current selection.");
+      else {
+        const classified = report?.programmeClassifications.find(
+          (p) => p.id === id,
+        );
+        if (classified && classified.sessions > 0)
+          setError(
+            "Delivered sessions exist for this programme but no attendance was recorded in this selection, so there is no attendance detail to show.",
+          );
+        else
+          setError(
+            "No programme detail is available in the current selection.",
+          );
+      }
     } catch (e) {
       setError((e as Error).message);
     }
@@ -200,27 +223,57 @@ export function ProgrammeDomainAnalysis({
         {r.period.to || "No recorded period"} ·{" "}
         {populations[r.scope as keyof typeof populations]?.label || r.scope} ·{" "}
         {r.target === "senior"
-          ? "Age 60+"
+          ? "Seniors only (60+)"
           : r.target === "all"
-            ? "All ages"
+            ? "All ages (no age filter)"
             : r.target}
         . {fmt(r.total.unique)} unique participants; {fmt(r.total.attendance)}{" "}
         attendance records.
       </p>
+      <CanonicalTotalsStrip
+        canonical={r.canonical}
+        centreName={currentCentre()?.name}
+      />
+      <p className="note">
+        Delivered sessions are not the same as sessions with attendance:{" "}
+        {fmt(r.total.sessions)} sessions delivered in this selection,{" "}
+        {fmt(r.total.sessionsAttended)} with attendance by the selected
+        population
+        {r.total.sessionsWithNoAttendance != null &&
+          ` (${fmt(r.total.sessionsWithNoAttendance)} delivered sessions with no attendance by this population)`}
+        . The canonical totals above show the same split for the whole
+        period.
+      </p>
+      {!printing && (
+        <label>
+          Domain view{" "}
+          <select
+            value={domainView}
+            onChange={(e) =>
+              setDomainView(e.target.value as "assignments" | "primary")
+            }
+          >
+            <option value="assignments">
+              Overlapping assignments — rows do not add up
+            </option>
+            <option value="primary">
+              Primary domain only — sessions and entries add up
+            </option>
+          </select>
+        </label>
+      )}
       <div className={currentCentre()?.id === "seen_nanyang" ? "seen-chart-grid" : undefined}>
         {(currentCentre()?.id === "seen_nanyang" ? domainMeasures : [measure]).map(metric => (
           <section className="domain-comparison-chart" key={metric}>
             <h3>{domainMeasureLabels[metric]}</h3>
             <HorizontalRankingChart label={domainMeasureLabels[metric]} allowDownload={allowChartDownload && !printing} chartId={"domain."+metric} context={(r.period.from||"Available history")+" to "+(r.period.to||"latest records")+" / "+(r.target==="senior"?"Seniors":"Selected participants")}
               denominator={r.total[metric]} hideOverride={printing}
-              rows={r.domains.map(d=>({label:d.label,value:d[metric],colour:colours[d.label]}))}/>
+              rows={(domainView === "primary" ? (r.primaryDomains || r.domains) : r.domains).map(d=>({label:d.label,value:d[metric],colour:colours[d.label]}))}/>
           </section>
         ))}
       </div>
       <p className="note">
-        Programmes may belong to more than one domain. Domain totals may
-        overlap. Overall totals count each attendance record and participant
-        once.
+        {domainView === "primary" ? PRIMARY_DOMAIN_NOTE : DOMAIN_NON_ADDITIVE_NOTE}
       </p>
       <h3>Which {r.selectedDomain} Programmes Attract the Most Seniors?</h3>
       <p className="note">
@@ -245,7 +298,7 @@ export function ProgrammeDomainAnalysis({
       /> : <div className="work-table domain-programme-ranking"><table>
         <thead><tr><th>Programme</th><th>Sessions</th><th>Unique participants</th><th>Attendance</th><th>Repeat</th></tr></thead>
         <tbody>{r.rankings.rows.map(p=><tr key={p.id}>
-          <th>{printing ? p.label : <button className="text-button" onClick={()=>void openProgramme(p.id)}>{p.label}</button>}</th>
+          <th>{printing ? p.label : <button className="text-button" onClick={()=>void openProgramme(p.id)}>{p.label}</button>}{p.sessions > 0 && p.attendance === 0 && p.unique === 0 ? " — Delivered, no recorded attendance" : ""}</th>
           <td>{fmt(p.sessions)}</td><td>{fmt(p.unique)}</td><td>{fmt(p.attendance)}</td><td>{fmt(p.repeat)}</td>
         </tr>)}</tbody>
       </table></div>}
@@ -253,6 +306,11 @@ export function ProgrammeDomainAnalysis({
         <p>No qualifying programmes in this selection.</p>
       )}
       <h3>Who Does Each Domain Reach?</h3>
+      <p className="note">
+        {domainView === "primary"
+          ? "Primary domain: each session counted once, under its first named domain. Sessions and attendance entries add up to the totals; unique participants can still appear in more than one row."
+          : "Overlapping assignments: a session, entry or person is counted in every domain it carries. Do not add these rows."}
+      </p>
       <div className="work-table">
         <table>
           <thead>
@@ -260,6 +318,7 @@ export function ProgrammeDomainAnalysis({
               <th>Programme Domain</th>
               <th>Programmes</th>
               <th>Sessions</th>
+              <th>Sessions with attendance</th>
               <th>Unique participants</th>
               <th>Attendance</th>
               <th>Repeat</th>
@@ -269,11 +328,12 @@ export function ProgrammeDomainAnalysis({
             </tr>
           </thead>
           <tbody>
-            {r.domains.map((d) => (
+            {(domainView === "primary" ? (r.primaryDomains || r.domains) : r.domains).map((d) => (
               <tr key={d.label}>
                 <td>{d.label}</td>
                 <td>{fmt(d.programmes)}</td>
                 <td>{fmt(d.sessions)}</td>
+                <td>{fmt(d.sessionsAttended)}</td>
                 <td>{fmt(d.unique)}</td>
                 <td>{fmt(d.attendance)}</td>
                 <td>{fmt(d.repeat)}</td>
@@ -323,8 +383,11 @@ export function ProgrammeDomainAnalysis({
       )}
       <p className="note">
         {fmt(r.unclassified.sessions)} sessions have no recognised domain. They
-        remain in overall totals and are excluded from the five-domain charts.
-        Review original session labels in programme details or Data & settings.
+        remain in overall totals
+        {domainView === "primary"
+          ? " and appear as the Unclassified row in the primary-domain view"
+          : " and are excluded from the five-domain charts"}
+        . Review original session labels in programme details or Data & settings.
       </p>
       {printing ? (
         <ProgrammeClassificationTable rows={r.programmeClassifications} print />
@@ -337,6 +400,7 @@ export function ProgrammeDomainAnalysis({
           <ProgrammeClassificationTable
             rows={r.programmeClassifications}
             onProgramme={(id) => void openProgramme(id)}
+            loading={loading}
           />
         </details>
       )}
@@ -374,11 +438,11 @@ export function ProgrammeDomainAnalysis({
             disabled={patterns}
             onChange={(e) => update("target", e.target.value)}
           >
-            <option value="senior">Age 60+</option>
-            <option value="all">All ages</option>
+            <option value="senior">Seniors only (60+)</option>
+            <option value="all">All ages (no age filter)</option>
           </select>
         </label>
-        {currentCentre()?.id !== "seen_nanyang" && <label>
+        <label>
           Domain mix measure
           <select
             value={measure}
@@ -389,7 +453,7 @@ export function ProgrammeDomainAnalysis({
             <option value="unique">Unique participants</option>
             <option value="attendance">Attendance</option>
           </select>
-        </label>}
+        </label>
         <label>
           Programme Domain
           <select

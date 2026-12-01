@@ -10,6 +10,7 @@ import { DEFAULT_RELIABILITY } from '../shared/participation-reliability.js';
 import { DEFAULT_ENGAGEMENT } from '../shared/engagement-depth.js';
 import { DEFAULT_OUTREACH_RULES } from "../shared/outreach-priority-rules.js";
 import { programmeDiagnostics } from '../shared/programme-diagnostics.js';
+import { countCanonicalTotals } from "../shared/canonical-totals.js";
 import {activityDomains} from '../shared/activity-domains.js';
 import {combinedDomainData,sessionDomains,domainMatches,programmeDomains,PROGRAMME_DOMAINS} from './programme-domains.js';
 export const HEADERS = [
@@ -778,6 +779,18 @@ function calculateAnalytics(
   }
   const summary = stats(base),
     seniors = base.filter((a) => isSenior(a.p));
+  // Canonical totals: the one period anchor shared by every page. They
+  // are computed from the full (official-layer) data for this period,
+  // ignoring audience/domain/programme filters — those narrow this
+  // page's own summary numbers, not the canonical totals. Delivered
+  // sessions/programmes come from the session catalogue, not from
+  // attendance rows, which is why summary.sessions (attended only) can
+  // be smaller than canonical.sessionsDelivered.
+  summary.canonical = countCanonicalTotals(
+    data,
+    { from: filters.from, to: filters.to, seniorAge: settings.seniorAge, now },
+    settings,
+  );
   const previousFor = () => {
     let previous = null;
     if (!filters._noPrevious && filters.from && filters.to) {
@@ -794,7 +807,11 @@ function calculateAnalytics(
           now,
           true,
         );
-        previous = { ...prior.summary, from: prevFrom, to: prevTo };
+        // Canonical totals live only on the current summary. The
+        // previous period is a comparison figure, not a second anchor.
+        const priorSummary = { ...prior.summary };
+        delete priorSummary.canonical;
+        previous = { ...priorSummary, from: prevFrom, to: prevTo };
       }
     }
     return previous;

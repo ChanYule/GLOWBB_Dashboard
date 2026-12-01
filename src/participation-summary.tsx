@@ -4,8 +4,12 @@ import type { Filters } from "./types";
 
 type Counts = {
   programmes: number;
+  sessions: number;
   attendance: number;
   unique: number;
+  seniorUnique: number;
+  seniorMale: number;
+  seniorMinority: number;
   ib: number;
   ob: number;
   unknownClient: number;
@@ -15,10 +19,13 @@ type Counts = {
   obPct: number | null;
   malePct: number | null;
   minorityPct: number | null;
+  seniorUniquePct: number | null;
   asOf: string;
 };
 type Report = {
   available: boolean;
+  period: { from: string; to: string; now: string };
+  coverage: { from: string | null; to: string | null };
   month: string;
   months: string[];
   rows: {
@@ -28,14 +35,16 @@ type Report = {
     counts: Counts | null;
   }[];
   monthSummary: Counts;
-  monthly: ({ month: string } & Counts)[];
+  monthly: ({ month: string; hasData: boolean; partial: boolean } & Counts)[];
   summary: Counts;
   definitions: Record<string, string>;
 };
 const numberFormat = new Intl.NumberFormat("en-SG");
 const count = (n: number) => numberFormat.format(n);
 const share = (n: number, p: number | null) =>
-  `${count(n)}${p == null ? "" : ` (${p.toFixed(1).replace(/\.0$/, "")}%)`}`;
+  n == null
+    ? "—"
+    : `${count(n)}${p == null ? "" : ` (${p.toFixed(1).replace(/\.0$/, "")}%)`}`;
 const dayFormat = new Intl.DateTimeFormat("en-SG", {
   day: "numeric",
   month: "short",
@@ -55,8 +64,10 @@ function Values({ value }: { value: Counts | null }) {
     <>
       {[
         value?.programmes,
+        value?.sessions,
         value?.attendance,
         value?.unique,
+        value ? share(value.seniorUnique, value.seniorUniquePct) : null,
         value ? share(value.ib, value.ibPct) : null,
         value ? share(value.ob, value.obPct) : null,
         value ? share(value.male, value.malePct) : null,
@@ -80,7 +91,9 @@ export function ParticipationSummary({
 }) {
   const [report, setReport] = useState<Report | null>(null),
     [month, setMonth] = useState(""),
-    [view, setView] = useState("day"),
+    // Monthly is the reporting view staff actually use, so it is the
+    // default — Daily is one click away, not the other way round.
+    [view, setView] = useState("month"),
     [error, setError] = useState(""),
     [loading, setLoading] = useState(false);
   const query = new URLSearchParams({ ...filters, month }).toString();
@@ -109,7 +122,9 @@ export function ParticipationSummary({
     return () => controller.abort();
   }, [query, revision, available]);
   return (
-    <details className="panel participation-summary" aria-busy={loading}><summary>Attendance register <small>Daily and monthly figures</small></summary>
+    // Open by default: the monthly table is the reporting view, not a
+    // detail to hunt for behind two clicks.
+    <details className="panel participation-summary" aria-busy={loading} open><summary>Attendance register <small>Daily and monthly figures</small></summary>
       <div className="report-section-heading">
         <div>
           <h2>Attendance summary</h2>
@@ -171,8 +186,18 @@ export function ParticipationSummary({
               All recorded ages, with active dashboard filters applied.
               Percentages use each row’s unique participants. The total unique
               participants card covers all ages; male and minority senior cards
-              use the configured senior age threshold.
+              use the configured senior age threshold. Male and Minority
+              columns below are all ages — use Unique seniors (60+) to match
+              the Overview chart.
             </p>
+            {report.coverage?.from && (
+              <p className="muted">
+                Coverage {report.coverage.from} to {report.coverage.to}.
+                Months before {report.coverage.from.slice(0, 7)} have no
+                imported attendance — they are missing, not zero. The current
+                month is partial (runs to today only).
+              </p>
+            )}
             <div className="participation-table-scroll">
               <table>
                 <caption className="sr-only">
@@ -186,8 +211,14 @@ export function ParticipationSummary({
                     {view === "day" && <th scope="col">Week</th>}
                     <th scope="col">{view === "day" ? "Date" : "Month"}</th>
                     <th scope="col">Programmes</th>
+                    <th scope="col">Sessions</th>
                     <th scope="col">Attendances</th>
                     <th scope="col">Unique</th>
+                    <th scope="col">
+                      <abbr title="Distinct participants aged 60+ with a known age — the same definition as the Overview chart">
+                        Unique seniors (60+)
+                      </abbr>
+                    </th>
                     <th scope="col">
                       <abbr title="Existing clients, as a share of unique participants">
                         IB (%)
@@ -198,8 +229,8 @@ export function ParticipationSummary({
                         OB (%)
                       </abbr>
                     </th>
-                    <th scope="col">Male (%)</th>
-                    <th scope="col">Minority (%)</th>
+                    <th scope="col">Male — all ages (%)</th>
+                    <th scope="col">Minority — all ages (%)</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -218,8 +249,17 @@ export function ParticipationSummary({
                       ))
                     : report.monthly.map((r) => (
                         <tr key={r.month}>
-                          <th scope="row">{monthName(r.month)}</th>
-                          <Values value={r} />
+                          <th scope="row">
+                            {monthName(r.month)}
+                            {r.partial ? " (partial)" : ""}
+                          </th>
+                          {r.hasData === false ? (
+                            <td colSpan={9}>
+                              No imported attendance — not zero
+                            </td>
+                          ) : (
+                            <Values value={r} />
+                          )}
                         </tr>
                       ))}
                 </tbody>

@@ -1,7 +1,9 @@
 import {ChartCard,HorizontalRankingChart} from "./chart-system";
 import { ParticipationSummary } from "./participation-summary";
+import { CanonicalTotalsStrip } from "./canonical-totals";
+import { DOMAIN_NON_ADDITIVE_NOTE } from "../shared/canonical-totals.js";
 import { useEffect, useState } from "react";
-import { api } from "./api";
+import { api, currentCentre } from "./api";
 import { TrendChart } from "./analytics-ui";
 import type { Dashboard, Filters } from "./types";
 import type { ProtectedSeries } from "./needs-ui";
@@ -50,7 +52,7 @@ export function useBriefing(
     const controller = new AbortController();
     api<Briefing>("/api/reporting/briefing?" + query, {
       signal: controller.signal,
-      reuseForMs:15000,
+      reuseForMs:60000,
     })
       .then((v) => {
         if (controller.signal.aborted) return;
@@ -67,11 +69,13 @@ export function useBriefing(
 export function ReportBars({
   rows,
   maxValue,
+  loading = false,
 }: {
   rows: { label: string; value: number | null; detail?: string; colour?:string }[];
   maxValue?: number;
+  loading?: boolean;
 }) {
-  return <HorizontalRankingChart rows={rows} maxValue={maxValue}/>;
+  return <HorizontalRankingChart rows={rows} maxValue={maxValue} loading={loading}/>;
 }
 export function Cards({
   data,
@@ -107,14 +111,18 @@ export function Cards({
       data.summary.minorityPct==null?"Race share unavailable":`${fmt(data.summary.minorityPct)}% of ${fmt(data.summary.knownRace)} seniors with known race`,
     ],
     [
-      "Programmes delivered",
+      "Programmes with attendance",
       data.coverage.from ? data.summary.programmes : null,
-      "Distinct programmes in the selected period",
+      data.summary.canonical
+        ? `Distinct programmes with attendance in the selected period · ${fmt(data.summary.canonical.programmesCatalogue)} in the reporting-layer catalogue`
+        : "Distinct programmes with attendance in the selected period",
     ],
     [
-      "Sessions delivered",
+      "Sessions with attendance",
       data.coverage.from ? data.summary.sessions : null,
-      "Distinct delivered sessions · all ages",
+      data.summary.canonical
+        ? `${fmt(data.summary.canonical.sessionsDelivered)} delivered · ${fmt(data.summary.canonical.sessionsWithNoAttendance)} with no recorded attendance`
+        : "Distinct sessions with attendance · all ages",
     ],
     [
       "Attendance entries",
@@ -131,7 +139,7 @@ export function Cards({
         .filter(
           ([label]) =>
             !compact ||
-            !["Programmes delivered", "Sessions delivered"].includes(label),
+            !["Programmes with attendance", "Sessions with attendance"].includes(label),
         )
         .map(([label, n, note]) => (
           <article className="management-kpi" key={label}>
@@ -201,7 +209,7 @@ function Findings({
     {
       title: "Read reach alongside delivery",
       evidence: data.coverage.from
-        ? `${fmt(data.summary.sessions)} sessions reached ${fmt(data.summary.unique)} distinct seniors across ${fmt(data.summary.programmes)} programmes.`
+        ? `${fmt(data.summary.canonical?.sessionsDelivered ?? data.summary.sessions)} sessions delivered, ${fmt(data.summary.sessions)} with attendance, reached ${fmt(data.summary.unique)} distinct seniors across ${fmt(data.summary.programmes)} programmes.`
         : "Attendance data is required before comparing programme delivery and reach.",
       why: "A programme with more sessions has more opportunities to reach participants.",
       next: "Compare programme frequency, unique reach and average attendance.",
@@ -267,8 +275,12 @@ export function ManagementHome({
         ready={!pending && !updating}
         compact
       />
+      <CanonicalTotalsStrip
+        canonical={data.summary.canonical}
+        centreName={currentCentre()?.name}
+      />
       <div className="report-section-heading">
-        <h2>Past participation</h2>
+        <h2>Participation in this period</h2>
         <label>
           Focus
           <select
@@ -290,11 +302,12 @@ export function ManagementHome({
         </button>
       </div>
       <div className="management-chart-grid">
-        <ChartCard title="How is participation changing?" description="Distinct seniors in each reporting period. People may appear in several periods.">
+        <ChartCard title="How is participation changing?" description="Distinct seniors (age 60+, age known) in each reporting period. People may appear in several periods. The monthly table below counts all ages, so its unique counts are higher — the gap is the under-60s and people with no recorded age.">
           <TrendChart rows={data.trends} metric={audience} />
         </ChartCard>
-        <ChartCard title="Which programmes reach the most seniors?" description="Top five by the selected reach measure. Session frequency adds context." toolbar={<button className="text-button" onClick={()=>navigate('Programme Performance')}>View all programmes</button>}>
+        <ChartCard title="Which programmes reach the most seniors?" description="Top five by unique seniors in the selected audience (All, Male or Minority seniors). Session frequency adds context." toolbar={<button className="text-button" onClick={()=>navigate('Programme Performance')}>View all programmes</button>}>
           <ReportBars
+            loading={updating}
             rows={[...data.programmes]
               .sort((a, b) => b[audience] - a[audience])
               .slice(0, 5)
@@ -306,6 +319,46 @@ export function ManagementHome({
           />
         </ChartCard>
       </div>
+      <details className="panel">
+        <summary>How to read this page</summary>
+        <p>
+          <strong>IB / OB:</strong> IB means existing clients; OB means
+          non-clients. Unknown client status is excluded from both counts.
+          The letters themselves are not expanded anywhere in the source
+          data, so they are shown as recorded.
+        </p>
+        <p>
+          <strong>Minority seniors:</strong> seniors whose recorded race is
+          in the configured set (
+          {data.settings.minority?.join(", ") || "MALAY, INDIAN, OTHERS"}).
+          Headline and chart figures count minority <em>seniors</em> only;
+          the monthly table’s Minority column counts all ages — the two do
+          not use the same population.
+        </p>
+        <p>
+          <strong>Regular engagement:</strong> {data.settings.engagement?.regularFrom ?? 6}{" "}
+          or more distinct sessions in the reporting period. Repeat
+          participation is separate: two or more distinct sessions of the
+          same programme.
+        </p>
+        <p>
+          <strong>Repeat opportunity:</strong> participants attending a
+          programme with at least two qualifying delivered sessions. A
+          one-session programme has no repeat opportunity; its repeat rate
+          is unavailable, not a failure.
+        </p>
+        <p>
+          <strong>Period attendance vs recency:</strong> period attendance
+          counts distinct sessions in the selected period. Recency is days
+          since the latest attendance in full history, anchored to the
+          coverage end date. A client can have attended in the period and
+          still be inactive for over 60 days — the two views use different
+          windows.
+        </p>
+        <p>
+          <strong>Domain rows do not add up:</strong> {DOMAIN_NON_ADDITIVE_NOTE}
+        </p>
+      </details>
       <ParticipationSummary
         filters={filters}
         revision={revision}
@@ -343,8 +396,8 @@ export function DomainPortfolio({ data }: { data: Dashboard }) {
             value={metric}
             onChange={(e) => setMetric(e.target.value as typeof metric)}
           >
-            <option value="programmes">Distinct programmes</option>
-            <option value="sessions">Delivered sessions</option>
+            <option value="programmes">Distinct programmes with attendance</option>
+            <option value="sessions">Sessions with attendance</option>
             <option value="unique">Unique seniors</option>
           </select>
         </label>
@@ -352,9 +405,7 @@ export function DomainPortfolio({ data }: { data: Dashboard }) {
       <ReportBars
         rows={data.domains.map((d) => ({ label: d.label, value: d[metric] }))}
       />
-      <p className="muted">
-        Unique reach overlaps between domains and cannot be added.
-      </p>
+      <p className="muted">{DOMAIN_NON_ADDITIVE_NOTE}</p>
     </section>
   );
 }

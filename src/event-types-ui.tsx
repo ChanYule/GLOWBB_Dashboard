@@ -16,6 +16,11 @@ type Row = {
   engagement?: EngagementSummary | null;
   label: string;
   sessions: number;
+  // Sessions in this row with attendance by the row's population.
+  // Delivered sessions are `sessions`; the difference is sessions with
+  // no attendance by that population.
+  sessionsAttended?: number | null;
+  sessionsWithNoAttendance?: number | null;
   programmes: number;
   unique: number | null;
   attendance: number | null;
@@ -40,7 +45,16 @@ export type EventReport = {
   ratesAvailable: boolean;
   registered: number | null;
   total: Row;
+  // Canonical totals for this period (shared/canonical-totals.js) — the
+  // same period anchor Overview shows. total.sessions is delivered
+  // sessions in the selected scope; canonical.sessionsAttended is
+  // sessions with attendance in the period.
+  canonical?: import("../shared/canonical-totals.js").CanonicalTotals;
   domains: Row[];
+  // Primary-domain rows: each session counted under exactly one primary
+  // domain, so sessions and entries add up to the canonical total.
+  // Unique people can still overlap across rows.
+  primaryDomains?: Row[];
   types: Row[];
   matrix: (Row & { domain: string })[];
   programmeClassifications: ProgrammeClassificationRow[];

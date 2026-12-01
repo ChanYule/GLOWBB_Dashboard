@@ -203,7 +203,7 @@ export function ConfigurationCentre({
       ageBands: "70,80",
       minority: "MALAY, INDIAN, OTHERS",
       inactivityBands: "30,60,90",
-      regularFrom: 5,
+      regularFrom: 6,
     }),
     [mappingField, setMappingField] = useState("livingGroups"),
     [mappingSource, setMappingSource] = useState(""),

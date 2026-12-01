@@ -8,7 +8,6 @@ import "./attendance-questions.css";
 function Question({
   item,
   query,
-  revision,
   onReview,
 }: {
   item: (typeof attendanceQuestions)[number];
@@ -24,7 +23,11 @@ function Question({
   const [retry, setRetry] = useState(0);
   const [pool, setPool] = useState(false);
   const [slow, setSlow] = useState(false);
-  const key = query + revision + retry;
+  // Deliberately NOT keyed on the dashboard-wide revision: a Refresh
+  // or tab switch bumped the revision and aborted all four cards
+  // mid-flight, so they sat on "Checking recorded data…" forever.
+  // Cards refetch when their filters change (query) or on Retry only.
+  const key = query + retry;
   useEffect(() => {
     const controller = new AbortController();
     setSlow(false);

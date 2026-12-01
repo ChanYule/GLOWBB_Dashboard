@@ -365,7 +365,7 @@ export function SppbAssessments({
               ],
 
               ...(user.role==='viewer'?[]:[[
-                report?.intervalMonths == null ? "Not configured" : summary.due,
+                report?.intervalMonths == null ? "Not configured — set an interval in Reassessment settings" : summary.due,
                 "Reassessment due / overdue",
               ],[summary.review, "Members with records to review"]]),
             ].map(([value, label]) => (
@@ -375,6 +375,13 @@ export function SppbAssessments({
               </article>
             ))}
           </div>
+          <p className="muted">
+            Coverage denominator: {summary.assessed} assessed of{" "}
+            {summary.eligible} current verified clients. Medians are
+            unvalidated imported totals on a 0–12 scale; records flagged in
+            Data-quality review need review before they are used for
+            planning.
+          </p>
           {user.role!=='viewer'&&<details className="panel"><summary>Recorded scores and coverage details</summary><div className="sppb-two">
             <section className="panel">
               <h3>Assessment coverage</h3>

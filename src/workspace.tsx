@@ -275,6 +275,7 @@ function Chart({
       api<Dashboard>(
         "/api/dashboard?" +
           new URLSearchParams({ ...filters, interval: "week" }),
+        { reuseForMs: 60000 },
       )
         .then((d) => {
           if (live) setWeekly(d);

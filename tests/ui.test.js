@@ -1098,7 +1098,7 @@ test("management overview has four headline cards and presentation preserves the
 
     assert.equal(screen.queryByText("Registered clients"), null);
     assert.equal(screen.queryByText("No recorded attendance"), null);
-    const attendanceRegister=document.querySelector('.participation-summary');assert.equal(attendanceRegister.open,false);attendanceRegister.open=true;
+    const attendanceRegister=document.querySelector('.participation-summary');assert.equal(attendanceRegister.open,true);
     await waitFor(() => assert.ok(screen.getByRole("columnheader", { name: "IB (%)" })));
     assert.ok(screen.getByText("Review target-group outreach"));
     assert.ok(screen.getByRole("button", { name: "Print summary" }));
@@ -2840,7 +2840,7 @@ const {programmeDomainReport}=await import('../server/event-report.js');
 test('combined domain view defaults to five categories and one ranking, saves scoped preferences and opens programme detail',async()=>{
  const original=globalThis.fetch,s=locationFixture();s.settings.staffAnalysisFull=true;for(const session of s.data.sessions)session.optional={eventTypes:['Learning','Social & Cognitive']};let saved,opened;const queries=[];
  globalThis.fetch=async(input,init)=>{const url=String(input);if(url==='/api/preferences')return Response.json({});if(url.startsWith('/api/programme-domains/report?')){queries.push(url);return Response.json(programmeDomainReport(s,Object.fromEntries(new URL(url,'http://local').searchParams),'2026-11-05'));}if(url==='/api/programme-domains/preferences'){saved=JSON.parse(init.body);return Response.json({ok:true});}throw Error('Unexpected request '+url);};
- try{render(React.createElement(ProgrammeDomainAnalysis,{user:{role:'planner'},initial:{from:'2026-11-01',to:'2026-11-03'},onProgramme:id=>opened=id}));await waitFor(()=>assert.ok(screen.getByRole('heading',{name:'What Types of Programmes Are We Offering?'})));assert.equal(document.querySelectorAll('.horizontal-ranking').length,1);assert.equal(screen.getByLabelText('Programme Domain').options.length,5);assert.equal(document.querySelector('details').open,false);assert.equal(screen.queryByText('AAP Domain ? Event Type')===null,true);fireEvent.change(screen.getByLabelText('Programme Domain'),{target:{value:'Cognitive'}});await waitFor(()=>assert.ok(screen.getByRole('heading',{name:'Which Cognitive Programmes Attract the Most Seniors?'})));fireEvent.change(screen.getByLabelText('Programme ranking'),{target:{value:'repeat'}});await waitFor(()=>assert.ok(queries.at(-1).includes('ranking=repeat')));fireEvent.click(screen.getByText('Report options'));fireEvent.click(screen.getByRole('button',{name:'Save domain view'}));await waitFor(()=>assert.equal(saved.selectedDomain,'Cognitive'));assert.equal(saved.from,'2026-11-01');const programme=document.querySelector('.domain-programme-ranking button');assert.ok(programme);fireEvent.click(programme);assert.ok(opened);assert.ok(screen.getByText(/Domain totals may overlap/));}finally{cleanup();globalThis.fetch=original;}
+ try{render(React.createElement(ProgrammeDomainAnalysis,{user:{role:'planner'},initial:{from:'2026-11-01',to:'2026-11-03'},onProgramme:id=>opened=id}));await waitFor(()=>assert.ok(screen.getByRole('heading',{name:'What Types of Programmes Are We Offering?'})));assert.equal(document.querySelectorAll('.horizontal-ranking').length,1);assert.equal(screen.getByLabelText('Programme Domain').options.length,5);assert.equal(document.querySelector('details').open,false);assert.equal(screen.queryByText('AAP Domain ? Event Type')===null,true);fireEvent.change(screen.getByLabelText('Programme Domain'),{target:{value:'Cognitive'}});await waitFor(()=>assert.ok(screen.getByRole('heading',{name:'Which Cognitive Programmes Attract the Most Seniors?'})));fireEvent.change(screen.getByLabelText('Programme ranking'),{target:{value:'repeat'}});await waitFor(()=>assert.ok(queries.at(-1).includes('ranking=repeat')));fireEvent.click(screen.getByText('Report options'));fireEvent.click(screen.getByRole('button',{name:'Save domain view'}));await waitFor(()=>assert.equal(saved.selectedDomain,'Cognitive'));assert.equal(saved.from,'2026-11-01');const programme=document.querySelector('.domain-programme-ranking button');assert.ok(programme);fireEvent.click(programme);assert.ok(opened);assert.ok(screen.getByText(/Rows do not add to the total/));}finally{cleanup();globalThis.fetch=original;}
 });
 
 const {sppbParticipationAnalysis}=await import('../server/sppb-analysis.js');
@@ -2907,4 +2907,77 @@ test("enhanced presentation entry is available only for SEEN Nanyang", async () 
     fireEvent.change(screen.getByLabelText("Selected centre"),{target:{value:"seen_nanyang"}});
     assert.ok(screen.getByRole("button",{name:"Present",exact:true}));
   } finally {cleanup();setCentreContext(null);globalThis.fetch=original;}
+});
+
+test("canonical totals strip names delivered and attended separately and explains the chart/table gap", async () => {
+  const { CanonicalTotalsStrip } = await tsImport("../src/canonical-totals.tsx", import.meta.url);
+  const canonical = {
+    scope: { from: "2026-04-01", to: "2026-11-30", seniorAge: 60 },
+    coverage: { from: "2026-04-01", to: "2026-11-30" },
+    entries: 59536,
+    seniorEntries: 58008,
+    sessionsAttended: 4534,
+    sessionsDelivered: 4578,
+    sessionsWithNoAttendance: 44,
+    programmesAttended: 237,
+    programmesDelivered: 239,
+    programmesCatalogue: 239,
+    participantRecords: 2728,
+    uniqueAllAges: 2634,
+    uniqueSeniors: 2494,
+    uniqueUnder60OrMissingAge: 140,
+    unclassifiedSessionsAttended: 81,
+    unclassifiedSessionsDelivered: 81,
+    countingRule: "Canonical totals for this centre and period, official reporting.",
+  };
+  try {
+    const view = render(
+      React.createElement(CanonicalTotalsStrip, { canonical, centreName: "SEEN Bukit Batok" }),
+    );
+    assert.ok(screen.getByText("Canonical totals"));
+    assert.ok(screen.getByText("Sessions delivered"));
+    assert.ok(screen.getByText("Sessions with attendance"));
+    assert.ok(screen.getByText("Unique participants (all ages)"));
+    assert.match(document.body.textContent, /44 with no recorded attendance/);
+    assert.match(document.body.textContent, /140 people under 60 or with/);
+    view.rerender(React.createElement(CanonicalTotalsStrip, { canonical: null }));
+    assert.equal(document.body.textContent, "");
+  } finally {
+    cleanup();
+  }
+});
+
+test("ranking chart shows a loading skeleton, not a false empty state, and names its Expand button", async () => {
+  const { HorizontalRankingChart } = await tsImport("../src/chart-system.tsx", import.meta.url);
+  try {
+    render(React.createElement(HorizontalRankingChart, { rows: [], label: "Domain measures", loading: true }));
+    assert.equal(screen.queryByText("No recorded values in this view."), null);
+    assert.ok(document.querySelector(".chart-skeleton"));
+    cleanup();
+    render(React.createElement(HorizontalRankingChart, { rows: [{ label: "Physical", value: 3 }], label: "Domain measures" }));
+    assert.ok(screen.getByRole("button", { name: "Expand Domain measures chart" }));
+    cleanup();
+    render(React.createElement(HorizontalRankingChart, { rows: [] }));
+    assert.ok(screen.getByText("No recorded values in this view."));
+  } finally {
+    cleanup();
+  }
+});
+
+test("programme classification table shows loading instead of a false no-match, and flags delivered programmes with no attendance", async () => {
+  const { ProgrammeClassificationTable } = await tsImport("../src/programme-classification-table.tsx", import.meta.url);
+  const rows = [
+    { id: "1", name: "Music Unplugged", primaryDomain: "Social", subDomains: [], sessions: 14, attendance: 0, unique: 0, repeat: 0, averageSessions: null },
+    { id: "2", name: "Gym Tonic", primaryDomain: "Physical", subDomains: [], sessions: 10, attendance: 50, unique: 20, repeat: 5, averageSessions: 2 },
+  ];
+  try {
+    render(React.createElement(ProgrammeClassificationTable, { rows: [], loading: true }));
+    assert.ok(screen.getByText("Loading programme classifications…"));
+    assert.equal(screen.queryByText("No programmes match the selected period and filters."), null);
+    cleanup();
+    render(React.createElement(ProgrammeClassificationTable, { rows }));
+    assert.ok(screen.getByText("Delivered — no recorded attendance"));
+  } finally {
+    cleanup();
+  }
 });

@@ -190,7 +190,7 @@ function App({initialDates,onDates,onAuthChanged,initialUser,embedded=false,page
       api<Dashboard>(
         "/api/dashboard?" +
           new URLSearchParams({ ...filters, view: reportView,includeTargets:"0" }),
-        { signal: controller.signal, reuseForMs:15000 },
+        { signal: controller.signal, reuseForMs:60000 },
       )
         .then((d) => {
           if (live) {
@@ -515,7 +515,7 @@ function App({initialDates,onDates,onAuthChanged,initialUser,embedded=false,page
                 setFilters={setFilters}
               />
             )}
-            {data && currentCentre() && !data.coverage.from && <section className="panel centre-empty"><h2>No programme attendance data has been imported for this centre.</h2><p>{currentCentre()!.name}. Registered-client participation rates require a verified centre client registry. Other centres and the unassigned legacy archive are excluded.</p>{user.role==='admin'&&<Button primary onClick={()=>setModal('import')}>Import centre attendance</Button>}</section>}
+            {data && currentCentre() && !loading && !data.coverage.from && <section className="panel centre-empty"><h2>No programme attendance data has been imported for this centre.</h2><p>{currentCentre()!.name}. Registered-client participation rates require a verified centre client registry. Other centres and the unassigned legacy archive are excluded.</p>{user.role==='admin'&&<Button primary onClick={()=>setModal('import')}>Import centre attendance</Button>}</section>}
             {error && (
               <div className="error" role="alert">
                 {error}
@@ -1157,8 +1157,8 @@ function FilterBar({
           </Select>
           <p className="muted">
             CFS and living-circumstance analysis is available in the protected
-            Who Are We Serving? view; arbitrary sensitive cross-filters are
-            restricted.
+            Participant Needs &amp; Accessibility view (administrators and
+            planners only); arbitrary sensitive cross-filters are restricted.
           </p>
 
           <Select

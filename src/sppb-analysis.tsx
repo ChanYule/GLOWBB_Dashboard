@@ -87,7 +87,7 @@ export function SppbLinkedAnalysis({
         <>
           <div className="sppb-analysis-summary">
             <span>
-              Latest recorded median (unvalidated imported totals){" "}
+              Latest recorded median (unvalidated imported totals, scale 0–12){" "}
               <strong>{fmt(group.medianTotal)}</strong>
             </span>
             <span>
@@ -138,7 +138,7 @@ export function SppbLinkedAnalysis({
             rows={cohorts.map((c) => ({
               label: `${c.label} (n=${c.members})`,
               value: c.medianTotal,
-              detail: `Median recorded total ${fmt(c.medianTotal)}; median attendance ${fmt(c.medianSessions)} sessions. ${c.smallSample ? "Small sample; use caution." : ""}`,
+              detail: `Median recorded total ${fmt(c.medianTotal)} of 12; median attendance ${fmt(c.medianSessions)} sessions. ${c.smallSample ? "Small sample; use caution." : ""}`,
             }))}
             limit={6}
           />

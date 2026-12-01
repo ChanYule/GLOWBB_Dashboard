@@ -320,9 +320,9 @@ export function sppbParticipationAnalysis(members, states, asOf) {
     if (active?.members >= 5 && none?.members >= 5)
       findings.push({
         sourceDefinition: source.sourceDefinition,
-        finding: `Within ${source.sourceDefinition}, the recorded median is ${active.medianTotal} for ${active.members} clients attending two or more sessions and ${none.medianTotal} for ${none.members} with none recorded.`,
+        finding: `Within ${source.sourceDefinition}, the recorded median (scale 0–12) is ${active.medianTotal} for ${active.members} clients attending two or more sessions and ${none.medianTotal} for ${none.members} with none recorded.`,
         meaning:
-          "These are different groups; scoring conventions, age, assessment timing, history gaps and other differences may explain the pattern.",
+          "These are different groups; scoring conventions, age, assessment timing, history gaps and other differences may explain the pattern. The groups are small and differ in more than attendance — do not read a median gap as programme impact.",
         next: "Review the age and CFS breakdowns and participant feedback; this comparison does not show programme impact.",
       });
   }
