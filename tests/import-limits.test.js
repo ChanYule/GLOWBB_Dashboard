@@ -152,3 +152,8 @@ test("large attendance XLSX preserves source row numbers and rejects formulas", 
   sheet.getRow(4).getCell(3).value = { formula: "60+5", result: 65 };
   await assert.rejects(read, /Formula cells are not accepted/);
 });
+test("CSV accepts incidental spaces before the first quoted header", async () => {
+  const source = '    "Name/Member ID","Activity Name"\r\n"  member","Activity"\r\n';
+  const matrix = await readMatrix(Buffer.from(source), "attendance.csv");
+  assert.deepEqual(matrix, [["Name/Member ID", "Activity Name"], ["  member", "Activity"]]);
+});

@@ -16,6 +16,8 @@ async function performRequest<T>(url: string, options: RequestInit = {}): Promis
   const timeoutMessage =
     url.split("?")[0] === "/api/import/confirm"
       ? "The import response timed out. Completed batches stay saved. Retry this same preview to check the receipt and resume remaining batches; do not start a replacement import."
+      : url.split("?")[0] === "/api/import/preview"
+      ? "The server timed out while preparing the attendance preview. This request only prepares a review. Try a smaller file or use a backend with large attendance imports enabled."
       : url.split("?")[0] === "/api/sppb/import/confirm"
       ? "The SPPB save response timed out. Keep this preview and retry Confirm SPPB import to recover the saved receipt. The same records will not be imported twice."
       : url.split("?")[0] === "/api/client-registry/confirm"

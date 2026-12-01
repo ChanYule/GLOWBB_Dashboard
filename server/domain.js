@@ -222,7 +222,8 @@ export async function readMatrix(buffer, name, requiredHeaders = HEADERS.filter(
       matrix = parse(
         new TextDecoder("utf-8", { fatal: true })
           .decode(buffer)
-          .replace(/^\uFEFF/, ""),
+          .replace(/^\uFEFF/, "")
+          .replace(/^[ \t]+(?=")/, ""),
         {
           bom: true,
           skip_empty_lines: true,

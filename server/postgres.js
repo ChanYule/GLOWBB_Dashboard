@@ -1,3 +1,4 @@
+import { encodeAttendancePreview, decodeAttendancePreview } from "./attendance-preview-payload.js";
 import { IMPORT_BATCH_ROWS, importBatch, importBatchResult } from "./import-batches.js";
 import pg from "pg";
 import { rootCertificates } from "node:tls";
@@ -123,7 +124,7 @@ export function openPostgres(connectionString, { pool, schema = 'glowbb', measur
           );
         await tx
           .prepare("INSERT INTO import_previews VALUES(?,?,?,?)")
-          .run(id, user, Date.now() + 1200000, JSON.stringify(parsed));
+          .run(id, user, Date.now() + 1200000, await encodeAttendancePreview(parsed));
       }),
     remove: (id, user) =>
       db
@@ -139,7 +140,7 @@ export function openPostgres(connectionString, { pool, schema = 'glowbb', measur
           )
           .get(id, user);
         if (!p || p.expires < Date.now()) throw expiredPreview();
-        const parsed = JSON.parse(p.payload);
+        const parsed = await decodeAttendancePreview(p.payload);
         if (parsed.kind)
           throw Object.assign(
             Error("This preview is for a different import."),
@@ -165,7 +166,7 @@ export function openPostgres(connectionString, { pool, schema = 'glowbb', measur
           if(batch.complete){
             await tx.prepare('UPDATE imports SET summary=? WHERE id=(SELECT MAX(id) FROM imports)').run(JSON.stringify({...summary,platformTotals:response}));
             await tx.prepare('DELETE FROM import_previews WHERE id=?').run(id);
-          }else await tx.prepare('UPDATE import_previews SET payload=?,expires=? WHERE id=? AND user_id=?').run(JSON.stringify(parsed),Date.now()+1200000,id,user);
+          }else await tx.prepare('UPDATE import_previews SET payload=?,expires=? WHERE id=? AND user_id=?').run(await encodeAttendancePreview(parsed),Date.now()+1200000,id,user);
           return response;
         }
         await tx.prepare("DELETE FROM import_previews WHERE id=?").run(id);

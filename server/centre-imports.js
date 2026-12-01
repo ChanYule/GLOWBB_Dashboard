@@ -1,3 +1,4 @@
+import { encodeAttendancePreview, decodeAttendancePreview } from "./attendance-preview-payload.js";
 import { projectAttendanceStorage } from "./postgres.js";
 import { setImmediate as yieldToRequests } from "node:timers/promises";
 import {sourceClassification} from './programme-domains.js';
@@ -131,7 +132,7 @@ export function mountCentreImports(
       .get(id, req.user.id);
     if (!row || row.expires < Date.now())
       throw fail(409, "Preview expired; upload the file again.");
-    const p = JSON.parse(row.payload);
+    const p = await decodeAttendancePreview(row.payload);
     if (p.kind !== "centre-import") throw fail(400, "Wrong preview type.");
     return p;
   }
@@ -307,7 +308,7 @@ export function mountCentreImports(
       await drafts.put(id, req.user.id, payload);
     } else await control
       .prepare("UPDATE import_previews SET payload=? WHERE id=? AND user_id=?")
-      .run(JSON.stringify(p), id, req.user.id);
+      .run(control.dialect === "postgres" ? await encodeAttendancePreview(p) : JSON.stringify(p), id, req.user.id);
     return {
       id,
       storageEstimate: capacity,
@@ -427,7 +428,7 @@ export function mountCentreImports(
       );
     await control
       .prepare("INSERT INTO import_previews VALUES(?,?,?,?)")
-      .run(id, req.user.id, Date.now() + 1200000, JSON.stringify(p));
+      .run(id, req.user.id, Date.now() + 1200000, JSON.stringify({ kind: "building-centre-import" }));
     return preview(req, p, id, classified);
   }
   app.post("/api/centres/import/review", async (req, res) => {
