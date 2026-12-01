@@ -170,3 +170,112 @@ No monthly quota guarantee, hosted 1–2 second loading guarantee, physical-devi
 - Tool entry points and release notes: `package.json`, `README.md`.
 - Frontend: `src/api.ts`, `src/main.tsx`, `src/platform.tsx`, `src/sppb-ui.tsx`, `src/performance-diagnostics.tsx`.
 - Reproducible evidence: `scripts/audit-database.mjs`, `scripts/benchmark-egress.mjs`, `tests/fixtures/egress-database.js`, `tests/egress.test.js`, existing PostgreSQL/SPPB/hosting/UI regression tests, baseline/optimised JSON artifacts and the static inventory.
+
+## Large attendance imports
+
+The persistent Node backend supports Add and Merge previews of up to 500,000 attendance rows and 100 MiB per file. The persistent backend reads XLSX worksheet rows incrementally and caps declared workbook expansion at 512 MiB. XLSX processing still holds the selected worksheet matrix and review state in memory. The backend checks known host memory constraints before parsing large files. UTF-8 CSV remains supported. The direct Vercel function and SQLite retain the existing 100,000-row and 20 MiB limits.
+
+On the persistent backend, private temporary files hold upload chunks and the reviewed source matrix. The source and parsed rows are not both stored in PostgreSQL. Confirmation reparses the reviewed source, checks for changed matching records and writes in batches of 2,000 rows inside a single PostgreSQL transaction per centre. If a later centre fails, previously committed centres remain saved. An interrupted backend loses its pending jobs and previews. Reupload the same source for a fresh preview. The persisted attendance key protects records already committed. Expired temporary files are cleaned up while the process runs.
+
+PostgreSQL checks incoming keys against the attendance primary key. It returns match flags and the necessary participant, programme and session metadata. Participant details live once per participant within each centre schema. Profile observations are deduplicated by member, field and value. The new import path stores risk-code observations by member and value. Existing risk-code observations remain available. Add and Merge do not create full attendance backups. Existing backup, replacement, restoration and export tools retain their behavior.
+
+The preview includes the current database size, estimated growth and projected usage across the project's centre schemas. The default internal status is Normal below 350 MB, Monitor from 350 through 425 MB, and Review above 425 MB. The server blocks estimates above 500 MB. Set `ATTENDANCE_STORAGE_MONITOR_MB` and `ATTENDANCE_STORAGE_REVIEW_MB` on the backend to change the warning bands. The confirm transaction rechecks the current database size before writing. Large-cardinality data, long source fields, more profile values, existing records and index fill can change storage. PostgreSQL's [physical disk and WAL usage](https://supabase.com/docs/guides/platform/database-size) is a separate limit.
+
+Run locally with Node 24 and the existing PostgreSQL connection, or use an existing single-instance backend with sufficient RAM and local temporary storage. The server starts the persistent import path when launched through `server/index.js`. If Vercel provides the front end, its existing `DASHBOARD_BACKEND_URL` proxy must route to that backend. The direct Vercel database handler keeps its shared database previews. The import requires no new schema migration, provider or paid service.
+
+Run the synthetic benchmark from the repository root. It creates isolated PGlite databases and leaves saved workspaces alone.
+
+```powershell
+node --max-old-space-size=4096 scripts/benchmark-attendance-import.mjs
+node --test tests/attendance-postgres-import.test.js
+```
+
+Common Overview and Context charts use PostgreSQL aggregates. Specialist reports, risk-filtered or full dashboard views and explicit exports retain their existing calculation or retrieval paths. The benchmark measures PostgreSQL JSON result bytes as an egress estimate. Protocol overhead, hosted timings, WAL, actual billed usage and production data distributions are outside the measurements. Supabase lists [500 MB per Free project](https://supabase.com/pricing) and [5 GB uncached egress per organisation per month](https://supabase.com/kb/faqs/platform/egress-cost).
+
+### Synthetic benchmark results
+
+Each size ran against a separate freshly initialized PostgreSQL fixture. The source had 100 attendance rows per participant, 50 per session and 32 programme names. Storage is the change in PostgreSQL relation size including heap, TOAST and indexes. MB and kB are decimal units.
+
+| Rows | Participants | First preview / confirm | Repeat preview / confirm | Estimated growth | Measured database growth | Database after import | Estimated database egress, first / repeat |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 150,000 | 1,500 | 13.7 s / 41.6 s | 23.3 s / 23.5 s | 117.41 MB | 99.99 MB | 110.07 MB | 0.31 MB / 4.84 MB |
+| 250,000 | 2,500 | 23.3 s / 40.4 s | 20.2 s / 22.2 s | 195.59 MB | 167.12 MB | 177.20 MB | 0.51 MB / 8.06 MB |
+| 500,000 | 5,000 | 41.7 s / 152.3 s | 54.9 s / 76.9 s | 391.02 MB | 333.56 MB | 343.64 MB | 1.01 MB / 16.11 MB |
+
+| Relation | 150,000 heap / indexes (MB) | 250,000 heap / indexes (MB) | 500,000 heap / indexes (MB) |
+| --- | ---: | ---: | ---: |
+| `analytics_revisions` | 0.03 / 0.00 | 0.03 / 0.00 | 0.05 / 0.00 |
+| `attendance` | 39.67 / 53.61 | 66.10 / 89.91 | 132.19 / 179.40 |
+| `audit` | 0.01 / 0.01 | 0.01 / 0.01 | 0.01 / 0.01 |
+| `imports` | 0.01 / 0.01 | 0.01 / 0.01 | 0.01 / 0.01 |
+| `participants` | 0.45 / 0.17 | 0.74 / 0.31 | 1.44 / 0.61 |
+| `profile_observations` | 2.13 / 1.31 | 3.52 / 2.21 | 7.02 / 4.36 |
+| `programmes` | 0.01 / 0.01 | 0.01 / 0.01 | 0.01 / 0.01 |
+| `risk_observations` | 0.31 / 0.20 | 0.51 / 0.29 | 0.98 / 0.61 |
+| `sessions` | 1.66 / 0.37 | 2.76 / 0.67 | 5.49 / 1.35 |
+
+Exact repeats all inserted zero rows and produced 0 bytes of measured database growth in these runs. Import receipts and audits can allocate pages as they accumulate.
+
+The 500,000-row Overview returned 55.5 kB to the browser and about 24.8 kB of PostgreSQL result data. The fresh and repeated imports used about 0.34% of the monthly uncached egress allowance together.
+
+An additional HTTP test sent the file in chunks and forced PostgreSQL to fail the second write batch. The seeded attendance, participant and receipt remained intact. The failed centre left no partially committed import.
+
+
+## Supabase storage snapshot and consolidation plan
+
+The supplied SQL screenshot returns **165,140,147 bytes** for the database. PostgreSQL displays this as 157 MB using binary units. The supplied CSV lists 100 relations with rounded sizes totaling about 151,027,712 bytes. The approximately 14.1 MB difference includes omitted relations, PostgreSQL catalog and other storage and display rounding. The snapshot may have changed since it was taken.
+
+| Workspace | Exact attendance count from screenshot |
+| --- | ---: |
+| GLOW Bukit Batok | 3,887 |
+| SEEN Bukit Batok | 0 |
+| GLOW Nanyang | 13,925 |
+| SEEN Nanyang | 41 |
+| Legacy GLOW BB | 3,439 |
+| Total across schemas | 21,292 |
+
+The listed relations include 40.17 MB of profile observations, 35.09 MB of risk observations, 20.41 MB of attendance, 18.60 MB of member registry, and 17.24 MB of attendance backups. Listed legacy relations account for 45.46 MB. These are decimal MB conversions of rounded CSV entries. Legacy storage overlaps the table-category totals.
+
+SEEN Bukit Batok's zero is an exact attendance count for the snapshot. The CSV's 51,643 risk rows and 36,013 profile rows are PostgreSQL estimates. The mismatch alone cannot establish whether attendance was imported elsewhere, later removed or reset, or incompletely transferred. Run the [read-only aggregate audit](../supabase/audit-attendance-storage.sql) in the project's Supabase SQL editor. It returns exact observation counts by field and value group, distinct recorded-day evidence, local and cross-centre membership overlap, import activity, legacy allocation status and database relation sizes. Matching hashed keys across centres are audit clues and do not authorize cross-centre identity linkage.
+
+### Source-level findings
+
+- Attendance rows hold a stable ID, participant and session references, original session text and import attribution. Demographic and assessment values are stored in their participant, registry, profile, observation and SPPB relations. Original session text is needed for existing recovery and export behavior.
+- The legacy risk import key includes the session ID, so identical raw risk values from successive sessions can produce separate rows. Persistent imports use one catalogue entry per member and raw code for new observations. They preserve existing dated source records. The profile observation key includes member, field and value. Residential observations embed the session reference date because the outreach calculation uses the date. Repeated block or street text therefore cannot be collapsed safely by raw equality alone.
+- Current participant details and registry records can overlap as text but serve different purposes. The registry tracks source snapshot, scope and membership. Reviewed histories use effective dates and staff provenance. The parser captures age as supplied and does not infer date of birth. Inspect observation field counts and distinguish duplicate evidence from legitimate reassessments and repeated status transitions before changing storage.
+- Legacy `glowbb` contains the platform control tables, shared SPPB records and configuration, and reviewed allocation state. The CSV also reports 666 estimated SPPB records and three legacy attendance backups. Legacy attendance, programme and related participant records remain inputs to the reviewed migration workflow. Backup listings already return metadata projections, while explicit recovery reads payloads. Add and Merge use no full backups.
+
+### Reversible consolidation sequence
+
+1. Run the audit before proposing any archival action. Match reviewed legacy allocations to centre records by stored attendance and session identity. Compare counts and date coverage separately for registries, profiles, configuration and assessments. Retain unmatched source records, source provenance and within-centre relationships.
+2. Keep the shared control and SPPB tables online. In an isolated staging database, evaluate an additive values-and-events design for high-repetition observations. Keep one value per member and field, and retain separate dated events for genuine changes, reassessments and provenance. Backfill in batches, preserving the source IDs and original recorded and effective dates. Check all historical and centre-specific calculations against the old read path before considering cutover.
+3. For backups, prototype an additive manifest for new recovery copies and a compatibility reader for historical payloads. Keep existing backups available. Measure payload retrieval, restoration and retained data before proposing any approved archive, retention or disk reclamation. Avoid rewrites on the constrained production database while validating the design.
+
+### Projected usage from the supplied database snapshot
+
+| New attendance rows | Measured synthetic growth added to snapshot | Preview estimate added to snapshot | Internal capacity result |
+| ---: | ---: | ---: | --- |
+| 150,000 | 265.13 MB | 282.55 MB | Normal |
+| 250,000 | 332.27 MB | 360.73 MB | Monitor |
+| 500,000 | 498.70 MB | 556.16 MB | Review and blocked |
+
+The 500,000-row point estimate leaves just 1.30 MB of database allowance before normal variation, and the conservative preview blocks it on this baseline. Distinct members and sessions, new observation values, existing duplicates and index growth can change the actual estimate. Temporary backend storage is shown separately from the database allowance. WAL and server memory remain separate constraints.
+
+### Manual setup
+
+1. For the aggregate audit, open the existing project's Supabase SQL editor, paste `supabase/audit-attendance-storage.sql` into a new query and select **Run**. It executes in a read-only transaction. Keep the aggregate output for comparison.
+2. For the application update, use the existing Node 24 backend. Run `npm ci`, `npm run build`, and `npm start`. Set server-only `DATABASE_URL` and the existing `APP_ORIGIN`. Set the warning-band environment variables only to override the defaults. Restart the backend after changing environment settings.
+3. For Vercel proxy deployments, set `DASHBOARD_BACKEND_URL` to the existing backend HTTPS origin. On the Vercel app, a configured `DATABASE_URL` selects its direct function, so proxy mode requires that variable to be unset on Vercel and retained on the Node backend. Deploy the frontend and backend from the same revision. Verify `/api/ready` returns `largeAttendanceImports: true`.
+4. This update requires no new database migration. The audit file is diagnostic SQL. The existing app still relies on its existing database setup and migrations. Use an approved small file in the target centre to verify the UI and review the reported live headroom before confirming a large workbook.
+
+### XLSX benchmark results
+
+The same synthetic rows were written to real Excel workbooks and imported through the HTTP preview and confirmation path. Run `node --max-old-space-size=4096 scripts/benchmark-attendance-import.mjs --xlsx` to reproduce. Peak RSS is the process high-water mark at the end of each case in a single run, including workbook generation and the embedded PostgreSQL fixture.
+
+| Rows | XLSX size | Preview / confirm | Repeat preview / confirm | Peak RSS | Database before / after | Estimated first / repeat DB egress |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 150,000 | 7.91 MB | 14.5 s / 25.6 s | 10.7 s / 10.0 s | 1.68 GB | 10.08 MB / 110.07 MB | 0.31 MB / 4.84 MB |
+| 250,000 | 13.66 MB | 23.1 s / 55.1 s | 33.8 s / 27.2 s | 2.41 GB | 10.08 MB / 177.20 MB | 0.51 MB / 8.06 MB |
+| 500,000 | 26.69 MB | 80.4 s / 196.7 s | 88.8 s / 74.5 s | 3.46 GB | 10.08 MB / 343.64 MB | 1.01 MB / 16.11 MB |
+
+All exact repeats inserted zero rows and showed zero measured database growth. The benchmark preceded the final preview change that excludes existing observation IDs from the growth estimate. That change uses bounded PostgreSQL aggregate checks and was separately verified with the exact-repeat test. Eight import and schema tests and seven egress and reporting tests passed. The build, typecheck, and read-only SQL execution against all five synthetic schemas passed.

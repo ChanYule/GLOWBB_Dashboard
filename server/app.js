@@ -349,7 +349,7 @@ export function createApp(
       updatedSessions: inspection.sessionUpdates.length,
       sessionChanges:inspection.sessionUpdates.slice(0,100).map(s=>{const source=parsed.rows.find(r=>r.session.id===s.id);return {programme:source?.programme.name||'Recorded programme',date:source?.session.date||'',before:sourceClassification(existingData.sessions.find(old=>old.id===s.id),existingData.programmes.find(p=>p.id===source?.programme.id)),after:sourceClassification(s,source?.programme)};}),
       matched: inspection.matched,
-      missing: inspection.missing.length,
+      missing: inspection.missingCount,
       resultingAttendance: inspection.resultingAttendance,
       resultingParticipants: inspection.resultingParticipants,
       rawRows: parsed.rawRows,

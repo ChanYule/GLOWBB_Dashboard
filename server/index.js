@@ -2,8 +2,8 @@ import { createPlatformApp } from "./platform.js";
 import { openPostgres } from "./postgres.js";
 const production = process.argv.includes("--production");
 const app = createPlatformApp(
-  process.env.DATABASE_URL ? openPostgres(process.env.DATABASE_URL) : undefined,
-  { production },
+  process.env.DATABASE_URL ? openPostgres(process.env.DATABASE_URL, { maxConnections: 2 }) : undefined,
+  { production, persistentAttendanceImports: true },
 );
 if (production) {
   const express = (await import("express")).default;

@@ -2,8 +2,9 @@ import {REPORT_STYLES} from "./report-design.js";
 import { ensureSppb, mountSppb } from './sppb-routes.js';
 import {randomUUID} from 'node:crypto';
 import {reportingContext,policySummary,isReportingRequest,projectReportingData} from './reporting-policy.js';
+import {attendanceDrafts} from "./attendance-drafts.js";
 import {mountLargeUploads} from './large-uploads.js';
-import {MAX_IMPORT_MB} from '../shared/upload-limits.js';
+import {MAX_IMPORT_MB,POSTGRES_ATTENDANCE_MB} from '../shared/upload-limits.js';
 import express from "express";
 import { createApp } from "./app.js";
 import { openDb, readData, getSettings, audit as sqliteAudit } from "./db.js";
@@ -22,6 +23,7 @@ import { mountManagementReporting } from "./management-reporting.js";
 const fail = (status, message) => Object.assign(Error(message), { status });
 export function createPlatformApp(control = openDb(), options = {}) {
   const authRequired = options.authRequired ?? false;
+  const largeAttendanceImports = control.dialect === "postgres" && options.persistentAttendanceImports === true;
   const app = express(),
     storage = control.storage || { readData, getSettings, audit: sqliteAudit };
   const ready = (async () => {
@@ -78,7 +80,7 @@ export function createPlatformApp(control = openDb(), options = {}) {
   });
   app.get("/api/ready", async (_req, res) => {
     await ready;
-    res.json({ ready: true, multiCentre: true });
+    res.json({ ready: true, multiCentre: true, largeAttendanceImports });
   });
   mountIdentity(app, control, {
     required: authRequired,
@@ -233,13 +235,15 @@ export function createPlatformApp(control = openDb(), options = {}) {
     });
     res.json({ ok: true });
   });
-  mountLargeUploads(app,{control,access});
+  const drafts = largeAttendanceImports ? attendanceDrafts() : null;
+  mountLargeUploads(app,{control,access,drafts});
   sppbReport = mountSppb(app, { control, workspaces, access });
   mountCentreImports(app, {
     control,
     workspaces,
     access,
     audit,
+    drafts,
     mirror: mirrorUser,
   });
   mountCentreMigration(app, {
@@ -534,12 +538,12 @@ export function createPlatformApp(control = openDb(), options = {}) {
       );
     return reporting?reportingContext.run(reporting,()=>apps.get(id)(req,res,next)):apps.get(id)(req,res,next);
   });
-  app.use((err, _req, res, _next) => {
+  app.use((err, req, res, _next) => {
     if (res.headersSent) return;
     if (err.code === "LIMIT_FILE_SIZE")
       return res
         .status(413)
-        .json({ error: `Choose an import file of ${MAX_IMPORT_MB} MB or less.` });
+        .json({ error: `Choose an import file of ${largeAttendanceImports && req.path === "/api/import/preview" ? POSTGRES_ATTENDANCE_MB : MAX_IMPORT_MB} MB or less.` });
     res.status(err.status || 500).json({
       error: err.status
         ? err.message

@@ -1,7 +1,9 @@
+import { projectAttendanceStorage } from "./postgres.js";
+import { setImmediate as yieldToRequests } from "node:timers/promises";
 import {sourceClassification} from './programme-domains.js';
 import {activityDomains} from '../shared/activity-domains.js';
 import {IMPORT_BATCH_ROWS} from "./import-batches.js";
-import {MAX_IMPORT_ROWS} from "../shared/upload-limits.js";
+import {MAX_IMPORT_ROWS,MAX_IMPORT_MB,POSTGRES_ATTENDANCE_ROWS,POSTGRES_ATTENDANCE_MB} from "../shared/upload-limits.js";
 import {reportingConfiguration} from './reporting-policy.js';
 import { randomBytes } from "node:crypto";
 import {importFileUpload} from "./large-uploads.js";
@@ -99,14 +101,31 @@ export function classifyMatrix(matrix, overrides = {}) {
 }
 export function mountCentreImports(
   app,
-  { control, workspaces, access, audit, mirror },
+  { control, workspaces, access, audit, mirror, drafts },
 ) {
-  const upload = importFileUpload();
+  const upload = importFileUpload(drafts ? POSTGRES_ATTENDANCE_MB : MAX_IMPORT_MB);
+  const rowLimit = drafts ? POSTGRES_ATTENDANCE_ROWS : MAX_IMPORT_ROWS;
+  const confirmations = new Map(), previewsInProgress = new Map();
+  let busy = false;
+  async function largeWork(work) {
+    if (busy) throw fail(429, "Another attendance import is being processed. Try again shortly.");
+    busy = true;
+    try {
+      return await work();
+    } finally {
+      busy = false;
+    }
+  }
   const admin = (req) => {
     if (req.user.role !== "admin")
       throw fail(403, "Administrator access is required.");
   };
   async function load(req, id) {
+    if (drafts) {
+      const data = await drafts.get(id, req.user.id);
+      if (!data) throw fail(409, "Preview expired; upload the file again.");
+      return JSON.parse(data);
+    }
     const row = await control
       .prepare("SELECT * FROM import_previews WHERE id=? AND user_id=?")
       .get(id, req.user.id);
@@ -120,6 +139,7 @@ export function mountCentreImports(
     const result = classified || classifyMatrix(p.matrix, p.overrides),
       allowed = await access(req.user),
       children = {};
+    let capacity;
     const denied = Object.keys(result.counts).filter(
       (id) => result.counts[id] && !allowed.ids.includes(id),
     );
@@ -174,12 +194,12 @@ export function mountCentreImports(
       const db = await workspaces.get(centre.id);
       await mirror(db, req.user);
       const storage = db.storage || { readData, getSettings };
-      const current = await storage.readData(db);
+      let current = drafts ? null : await storage.readData(db);
       const domainSettings=await storage.getSettings(db);
       const config=reportingConfiguration(domainSettings);
       for(const row of rows){for(const [key,missing,label]of [['cfs',!row.participant.cfs,'CFS'],['srf',!row.participant.riskRaw,'SRF'],['living',!row.participant.livingRaw,'living arrangement'],['domain',!activityDomains(row.programme.domain,row.session.optional?.eventTypes,domainSettings).length,'recognised Programme Domain'],['eventType',!row.session.optional?.eventTypes?.length,'Event Type']])if(config.qualityWarnings[key]&&missing)issues.push({row:row.row,message:'Missing '+label+'; valid attendance remains eligible unless an approved reporting rule applies.'});}
 
-      const existing = new Map(current.participants.map((p) => [p.id, p]));
+      const existing = new Map((current?.participants || []).map((p) => [p.id, p]));
       for (const r of rows)
         r.participant.client = existing.get(r.participant.id)?.client ?? null;
       const sourceRows = new Set(rows.map((r) => r.row));
@@ -194,7 +214,14 @@ export function mountCentreImports(
         platformImportId: id,
         issues: result.parsed.issues.filter((i) => sourceRows.has(i.row)),
       };
-      const inspection = inspectImport(parsed, current);
+      let inspection;
+      if (drafts) {
+        const checked = await db.attendanceImport.inspect(parsed);
+        ({ current, inspection } = checked);
+        if (!capacity) capacity = { ...checked.capacity, growthBytes: 0 };
+        capacity.databaseBytes = Math.max(capacity.databaseBytes, checked.capacity.databaseBytes);
+        capacity.growthBytes += checked.capacity.growthBytes;
+      } else inspection = inspectImport(parsed, current);
       const summary = centreSummaries[centre.id];
       Object.assign(summary, {
         ready: inspection.fresh.length,
@@ -216,10 +243,13 @@ export function mountCentreImports(
       parsed.fingerprint = inspection.fingerprint;
       const childId = id + "-" + centre.id;
       const previews = db.previews || sqlitePreviews(db);
-      await previews.remove(childId, req.user.id);
-      await previews.put(childId, parsed, req.user.id);
+      if (!drafts) {
+        await previews.remove(childId, req.user.id);
+        await previews.put(childId, parsed, req.user.id);
+      }
       children[centre.id] = {
         previewId: childId,
+        fingerprint: parsed.fingerprint,
         ready: inspection.fresh.length,
         duplicates: inspection.duplicates.length,
       };
@@ -232,16 +262,16 @@ export function mountCentreImports(
         (c) => c.action !== "update",
       ).length;
       matched += inspection.matched;
-      missing += inspection.missing.length;
-      issues.push(...inspection.conflicts, ...inspection.warnings);
-      issues.push(
-        ...inspection.duplicates.map((row) => ({
-          row,
-          message:
-            "Duplicate attendance: already saved or repeated in this file. No new attendance entry will be inserted.",
-        })),
-      );
-      for (const update of inspection.sessionUpdates) {
+      missing += inspection.missingCount;
+      for (const issue of inspection.conflicts) issues.push(issue);
+      for (const issue of inspection.warnings) issues.push(issue);
+      for (const row of inspection.duplicates) issues.push({
+        row,
+        message: "Duplicate attendance: already saved or repeated in this file. No new attendance entry will be inserted.",
+      });
+      const sessions = new Map(current.sessions.map(s => [s.id,s]));
+      const programmes = new Map(current.programmes.map(p => [p.id,p]));
+      for (const update of inspection.sessionUpdates.slice(0, 100 - sessionChanges.length)) {
         const source = sourceSessions.get(update.id);
         sessionChanges.push({
           programme:
@@ -249,7 +279,7 @@ export function mountCentreImports(
             " / " +
             (source?.programme.name || "Recorded programme"),
           date: source?.session.date || "",
-          before:sourceClassification(current.sessions.find(s=>s.id===update.id),current.programmes.find(p=>p.id===source?.programme.id)),
+          before:sourceClassification(sessions.get(update.id),programmes.get(source?.programme.id)),
           after:sourceClassification(update,source?.programme),
         });
       }
@@ -261,11 +291,26 @@ export function mountCentreImports(
     p.unclassified = result.unclassified;
     p.rowOutcomes = rowOutcomes;
     p.classificationRevision = (p.classificationRevision || 0) + 1;
-    await control
+    if (capacity) {
+      capacity = projectAttendanceStorage(capacity.databaseBytes, capacity.growthBytes);
+      capacity.newRows = ready;
+      capacity.existingRows = matched;
+    }
+    p.storageEstimate = capacity;
+    if (drafts) {
+      const payload = JSON.stringify(p);
+      if (capacity) {
+        // Include the source, expanded workbook and a second draft during atomic updates.
+        const draftBytes = Buffer.byteLength(payload);
+        capacity.temporaryBytes = Math.max((p.sourceBytes || 0) + draftBytes, p.expandedWorkbookBytes || 0, 2 * draftBytes);
+      }
+      await drafts.put(id, req.user.id, payload);
+    } else await control
       .prepare("UPDATE import_previews SET payload=? WHERE id=? AND user_id=?")
       .run(JSON.stringify(p), id, req.user.id);
     return {
       id,
+      storageEstimate: capacity,
       mode: p.mode,
       rawRows: result.parsed.rawRows,
       ready,
@@ -317,17 +362,58 @@ export function mountCentreImports(
         400,
         "Multi-centre imports support Add or Merge only. Reviewed deletion/restore remains centre-specific.",
       );
-    let matrix;
+    const id = randomBytes(24).toString("hex");
+    if (!drafts) return res.json(await buildPreview(req, mode, id));
+    if (req.query.async !== "1")
+      return res.json(await largeWork(() => buildPreview(req, mode, id)));
+    if (busy) throw fail(429, "Another attendance import is being processed. Try again shortly.");
+    const job = {};
+    const key = req.user.id + ":" + id;
+    previewsInProgress.set(key, job);
+    void largeWork(async () => {
+      await yieldToRequests();
+      return buildPreview(req, mode, id);
+    }).then(
+      value => { job.value = value; },
+      error => { job.error = error; },
+    ).finally(() => {
+      setTimeout(() => previewsInProgress.delete(key), 20 * 60 * 1000).unref();
+    });
+    return res.json({ pending: true, id });
+  });
+  app.get("/api/centres/import/preview-status/:id", (req,res) => {
+    admin(req);
+    const job = previewsInProgress.get(req.user.id + ":" + req.params.id);
+    if (!job) throw fail(409, "Preview expired; upload the file again.");
+    if (job.error) throw job.error;
+    return res.json(job.value || { pending: true, id: req.params.id });
+  });
+  async function buildPreview(req, mode, id) {
+    const memoryLimit = drafts && process.constrainedMemory();
+    if (memoryLimit && /\.csv$/i.test(req.file.originalname)) {
+      const data = req.file.buffer;
+      let lines = 0;
+      for (let i = 0; i < data.length; i++)
+        if (data[i] === 10 || (data[i] === 13 && data[i + 1] !== 10)) lines++;
+      const estimate = 200 * 1024 ** 2 + lines * 2600 + data.length * 5;
+      if (lines > MAX_IMPORT_ROWS && estimate > memoryLimit) throw fail(422,
+        "This server has too little memory for the estimated import size. Use a smaller CSV or run the import from a persistent backend with more available memory.");
+    }
+    let matrix, expandedWorkbookBytes;
     try {
-      matrix = await readMatrix(req.file.buffer, req.file.originalname);
+      matrix = await readMatrix(req.file.buffer, req.file.originalname, undefined, rowLimit,
+        bytes => { expandedWorkbookBytes = bytes; });
     } catch (e) {
       const safe = /^(The file is empty|Missing required headers:|Duplicate column|Upload an |This is not a valid|Exactly one worksheet|Maximum |Formula cells|Workbook expands|CSV could not)/.test(e.message);
       throw fail(400, safe ? e.message : "Attendance file could not be read. Use one values-only worksheet with the required attendance headers, or a valid UTF-8 CSV.");
     }
-    if (matrix.length > MAX_IMPORT_ROWS + 1) throw fail(400, `Maximum ${MAX_IMPORT_ROWS.toLocaleString("en-SG")} attendance rows per upload.`);
+    if (matrix.length > rowLimit + 1) throw fail(400, `Maximum ${rowLimit.toLocaleString("en-SG")} attendance rows per upload.`);
     const classified = classifyMatrix(matrix);
-    const id = randomBytes(24).toString("hex"),
-      p = { kind: "centre-import", matrix, mode, overrides: {} };
+    const p = { kind: "centre-import", matrix, mode, overrides: {}, sourceBytes: req.file.size, expandedWorkbookBytes };
+    if (drafts) {
+      await drafts.sweep();
+      return preview(req, p, id, classified);
+    }
     await control
       .prepare("DELETE FROM import_previews WHERE expires<?")
       .run(Date.now());
@@ -342,13 +428,15 @@ export function mountCentreImports(
     await control
       .prepare("INSERT INTO import_previews VALUES(?,?,?,?)")
       .run(id, req.user.id, Date.now() + 1200000, JSON.stringify(p));
-    res.json(await preview(req, p, id, classified));
-  });
+    return preview(req, p, id, classified);
+  }
   app.post("/api/centres/import/review", async (req, res) => {
     admin(req);
+    if (confirmations.has(req.user.id + ":" + req.body.id))
+      throw fail(409, "This preview has already been submitted for confirmation.");
     const p = await load(req, req.body.id),
       allowed = await access(req.user);
-    if (!Array.isArray(req.body.overrides) || req.body.overrides.length > MAX_IMPORT_ROWS)
+    if (!Array.isArray(req.body.overrides) || req.body.overrides.length > rowLimit)
       throw fail(400, "Choose row classifications.");
     if (req.body.unclassifiedCentre) {
       if (!allowed.ids.includes(req.body.unclassifiedCentre))
@@ -377,7 +465,8 @@ export function mountCentreImports(
       classifyCentre("review", "Reviewed activity", o);
       p.overrides[String(o.row)] = { centreId: o.centreId, reason: o.reason };
     }
-    res.json(await preview(req, p, req.body.id));
+    const review = () => preview(req, p, req.body.id);
+    res.json(await (drafts ? largeWork(review) : review()));
   });
   app.get("/api/centres/import/issues", async (req,res) => {
     admin(req);
@@ -452,6 +541,12 @@ export function mountCentreImports(
   app.delete("/api/import/preview/:id", async (req, res) => {
     admin(req);
     const p = await load(req, req.params.id);
+    if (drafts) {
+      if (confirmations.get(req.user.id + ":" + req.params.id)?.running)
+        throw fail(409, "This attendance import is still running.");
+      await drafts.remove(req.params.id, req.user.id);
+      return res.json({ ok: true });
+    }
     for (const [centreId, child] of Object.entries(p.children || {})) {
       const a = await access(req.user);
       if (a.ids.includes(centreId)) {
@@ -469,6 +564,12 @@ export function mountCentreImports(
   });
   app.post("/api/import/confirm", async (req, res) => {
     admin(req);
+    const key = req.user.id + ":" + req.body.id;
+    const job = confirmations.get(key);
+    if (job) {
+      if (job.error) throw job.error;
+      return res.json(job.response);
+    }
     const p = await load(req, req.body.id),
       a = await access(req.user);
     if (req.body.confirmed !== true)
@@ -478,6 +579,45 @@ export function mountCentreImports(
         400,
         "Resolve all unclassified and unauthorised centre rows before importing.",
       );
+    if (drafts) {
+      if (p.storageEstimate?.blocked)
+        throw fail(409, "The import is estimated to exceed the 500 MB database allowance.");
+      const existing = confirmations.get(key);
+      if (existing) {
+        if (existing.error) throw existing.error;
+        return res.json(existing.response);
+      }
+      if (busy) throw fail(429, "Another attendance import is being processed. Try again shortly.");
+      const state = { running: true, response: { pending: true, processedRows: 0,
+        totalRows: Object.values(p.counts).reduce((n,count) => n + count, 0) } };
+      confirmations.set(key, state);
+      void largeWork(async () => {
+        await yieldToRequests();
+        const { parsed } = classifyMatrix(p.matrix, p.overrides);
+        const results = {};
+        for (const [centreId, child] of Object.entries(p.children)) {
+          if (!(await access(req.user)).ids.includes(centreId))
+            throw fail(403, "Centre access changed; review a fresh import.");
+          const db = await workspaces.get(centreId);
+          const rows = parsed.rows.filter(row => row.centreId === centreId);
+          const rowIds = new Set(rows.map(row => row.row));
+          state.response.centreId = centreId;
+          results[centreId] = await db.attendanceImport.confirm({
+            ...parsed, rows, issues: parsed.issues.filter(issue => rowIds.has(issue.row)),
+            mode: p.mode, fingerprint: child.fingerprint, platformImportId: req.body.id,
+          }, req.user.id);
+          state.response.processedRows += p.counts[centreId];
+        }
+        const counts = Object.fromEntries(Object.entries(results).map(([id, result]) => [id,result.imported]));
+        await audit(req.user, "centres.attendance.imported", { centres: Object.keys(results), counts });
+        state.response = { centres: results, imported: Object.values(counts).reduce((n,count) => n + count, 0) };
+        await drafts.remove(req.body.id, req.user.id);
+      }).catch(error => { state.error = error; }).finally(() => {
+        state.running = false;
+        setTimeout(() => confirmations.delete(key), 20 * 60 * 1000).unref();
+      });
+      return res.json(state.response);
+    }
     const results = {};
     let stepped=false;
     for (const [id, child] of Object.entries(p.children || {})) {

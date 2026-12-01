@@ -2,6 +2,7 @@ import { randomBytes, createHash } from "node:crypto";
 import multer from "multer";
 import {
   MAX_IMPORT_BYTES,
+  POSTGRES_ATTENDANCE_MB,
   MAX_IMPORT_MB,
   UPLOAD_CHUNK_BYTES,
 } from "../shared/upload-limits.js";
@@ -14,10 +15,10 @@ const paths = new Set([
   "/api/registry/preview",
   "/api/operations/assessments/preview",
 ]);
-export function importFileUpload() {
+export function importFileUpload(maxMb = MAX_IMPORT_MB) {
   const multipart = multer({
     storage: multer.memoryStorage(),
-    limits: { fileSize: MAX_IMPORT_BYTES, files: 1, fields: 0 },
+    limits: { fileSize: maxMb * 1024 * 1024, files: 1, fields: 0 },
   }).single("file");
   return (req, res, next) => (req.file ? next() : multipart(req, res, next));
 }
@@ -34,7 +35,7 @@ function targetUrl(value) {
   url.searchParams.sort();
   return url.pathname + url.search;
 }
-export function mountLargeUploads(app, { control, access }) {
+export function mountLargeUploads(app, { control, access, drafts }) {
   const admin = (req) => {
     if (req.user.role !== "admin")
       throw fail(403, "Administrator access is required to import files.");
@@ -52,6 +53,8 @@ export function mountLargeUploads(app, { control, access }) {
   async function load(req, id) {
     if (typeof id !== "string" || !/^upload-[a-f0-9]{48}$/.test(id))
       throw fail(400, "Choose a valid upload.");
+    const local = drafts && await drafts.get(id, req.user.id);
+    if (local) return { ...JSON.parse(local), local: true };
     const row = await control
       .prepare("SELECT * FROM import_previews WHERE id=? AND user_id=?")
       .get(id, req.user.id);
@@ -76,11 +79,20 @@ export function mountLargeUploads(app, { control, access }) {
       size < 1
     )
       throw fail(400, "Choose an XLSX or CSV file.");
-    if (size > MAX_IMPORT_BYTES)
-      throw fail(413, `Choose a file of ${MAX_IMPORT_MB} MB or less.`);
+    const local = drafts && new URL(destination, "http://upload.local").pathname === "/api/import/preview";
+    const maxMb = local ? POSTGRES_ATTENDANCE_MB : MAX_IMPORT_MB;
+    if (size > (local ? maxMb * 1024 * 1024 : MAX_IMPORT_BYTES))
+      throw fail(413, `Choose a file of ${maxMb} MB or less.`);
     await allowed(req, destination);
     const id = "upload-" + randomBytes(24).toString("hex"),
       expires = Date.now() + 1200000;
+    if (local) {
+      await drafts.sweep();
+      await drafts.putUpload(id, req.user.id, JSON.stringify({
+        name, size, target: destination, chunks: Math.ceil(size / UPLOAD_CHUNK_BYTES),
+      }));
+      return res.json({ id, chunkBytes: UPLOAD_CHUNK_BYTES });
+    }
     await dataTransaction(
       control,
       function* (tx) {
@@ -146,8 +158,14 @@ export function mountLargeUploads(app, { control, access }) {
         400,
         "Part of the file was not received correctly. Select the file again.",
       );
-    const id = req.params.id + "-chunk-" + index,
-      payload = JSON.stringify({
+    const id = req.params.id + "-chunk-" + index;
+    if (p.local) {
+      const old = await drafts.get(id, req.user.id);
+      if (old && !old.equals(bytes)) throw fail(409, "The uploaded file changed. Select the file again.");
+      await drafts.put(id, req.user.id, bytes);
+      return res.json({ ok: true, index });
+    }
+    const payload = JSON.stringify({
         kind: "file-upload-chunk",
         data,
         digest: createHash("sha256").update(bytes).digest("hex"),
@@ -183,7 +201,13 @@ export function mountLargeUploads(app, { control, access }) {
   });
   app.delete("/api/centres/uploads/:id", async (req, res) => {
     admin(req);
-    await load(req, req.params.id);
+    const p = await load(req, req.params.id);
+    if (p.local) {
+      await drafts.remove(req.params.id, req.user.id);
+      for (let i = 0; i < p.chunks; i++)
+        await drafts.remove(req.params.id + "-chunk-" + i, req.user.id);
+      return res.json({ ok: true });
+    }
     await control
       .prepare(
         "DELETE FROM import_previews WHERE user_id=? AND (id=? OR id LIKE ?)",
@@ -199,13 +223,19 @@ export function mountLargeUploads(app, { control, access }) {
     await allowed(req, p.target);
     if (p.target !== targetUrl(req.url))
       throw fail(409, "The import destination changed. Select the file again.");
-    const chunks = await control
+    const chunks = !p.local && await control
         .prepare(
           "SELECT id,payload FROM import_previews WHERE user_id=? AND id LIKE ?",
         )
         .all(req.user.id, req.body.uploadId + "-chunk-%"),
       buffers = [];
     for (let i = 0; i < p.chunks; i++) {
+      if (p.local) {
+        const data = await drafts.get(req.body.uploadId + "-chunk-" + i, req.user.id);
+        if (!data) throw fail(409, "Upload is incomplete. Select the file again.");
+        buffers.push(data);
+        continue;
+      }
       const row = chunks.find(
         (c) => c.id === req.body.uploadId + "-chunk-" + i,
       );
@@ -222,6 +252,11 @@ export function mountLargeUploads(app, { control, access }) {
     const buffer = Buffer.concat(buffers);
     if (buffer.length !== p.size)
       throw fail(409, "Upload size changed. Select the file again.");
+    if (p.local) {
+      await drafts.remove(req.body.uploadId, req.user.id);
+      for (let i = 0; i < p.chunks; i++)
+        await drafts.remove(req.body.uploadId + "-chunk-" + i, req.user.id);
+    }
     req.file = {
       fieldname: "file",
       originalname: p.name,

@@ -1,6 +1,6 @@
 import {Button,Select,Note,Modal} from "./ui-primitives";
 
-import {MAX_IMPORT_MB,MAX_IMPORT_ROWS} from '../shared/upload-limits.js';
+import {MAX_IMPORT_MB,MAX_IMPORT_ROWS,POSTGRES_ATTENDANCE_MB,POSTGRES_ATTENDANCE_ROWS} from '../shared/upload-limits.js';
 import {STAFF_PAGES,staffPage} from "../shared/staff-workspace.js";
 import {centreById} from '../shared/centres.js';
 import {CentreImportReview} from './centre-import-review';
@@ -1493,7 +1493,15 @@ function ImportDialog({
   onClose: () => void;
   onDone: () => void;
 }) {
-  const maxFileMb = MAX_IMPORT_MB;
+  const [largeAttendance, setLargeAttendance] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    void api<{largeAttendanceImports?:boolean}>("/api/ready", { signal: controller.signal })
+      .then(result => setLargeAttendance(!!result.largeAttendanceImports)).catch(() => {});
+    return () => controller.abort();
+  }, []);
+  const maxFileMb = largeAttendance ? POSTGRES_ATTENDANCE_MB : MAX_IMPORT_MB;
+  const maxRows = largeAttendance ? POSTGRES_ATTENDANCE_ROWS : MAX_IMPORT_ROWS;
   const [receipt,setReceipt]=useState<Record<string,{imported:number}>|null>(null);
   const [importProgress,setImportProgress]=useState<{centreId:string;processedRows:number;totalRows:number}|null>(null);
   const [preview, setPreview] = useState<Preview | null>(null),
@@ -1521,13 +1529,15 @@ function ImportDialog({
         throw Error(
           `Choose a file of ${maxFileMb} MB or less.`,
         );
-      setPreview(
-        await api<Preview>("/api/import/preview?mode=" + mode, {
-          method: "POST",
-          body: form,
-          signal:uploadController.current.signal,
-        }),
-      );
+      const signal = uploadController.current.signal;
+      let result = await api<Preview & {pending?:boolean}>("/api/import/preview?mode=" + mode + (largeAttendance ? "&async=1" : ""), {
+        method: "POST", body: form, signal,
+      });
+      while (result.pending) {
+        await new Promise(resolve => setTimeout(resolve, 800));
+        result = await api("/api/centres/import/preview-status/" + result.id, { signal });
+      }
+      setPreview(result);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -1541,7 +1551,10 @@ function ImportDialog({
       let result:{pending?:boolean;centreId:string;processedRows:number;totalRows:number;centres?:Record<string,{imported:number}>};
       do{
         result=await api("/api/import/confirm",{method:"POST",body:JSON.stringify({id:preview!.id,confirmation,confirmed:true,...(preview!.centreCounts?{step:true}:{})})});
-        if(result.pending)setImportProgress({centreId:result.centreId,processedRows:result.processedRows,totalRows:result.totalRows});
+        if (result.pending) {
+          setImportProgress({centreId:result.centreId,processedRows:result.processedRows,totalRows:result.totalRows});
+          if (largeAttendance) await new Promise(resolve => setTimeout(resolve, 800));
+        }
       }while(result.pending);
       setImportProgress(null);
       if(result.centres){setReceipt(result.centres);return;}
@@ -1605,7 +1618,7 @@ function ImportDialog({
             <Upload size={32} />
             <h3>Bring your attendance records together</h3>
             <p>
-              Excel (.xlsx) or UTF-8 CSV · up to {maxFileMb} MB and up to {MAX_IMPORT_ROWS.toLocaleString("en-SG")}
+              Excel (.xlsx) or UTF-8 CSV · up to {maxFileMb} MB and up to {maxRows.toLocaleString("en-SG")}
               rows
             </p>
             <input
@@ -1775,7 +1788,18 @@ function ImportDialog({
               programme conflicts.
             </span>
           </label>
-          {importProgress && <p role="status">{busy ? 'Saving' : 'Saved progress for'} {centreById(importProgress.centreId)?.name || 'selected centre'}: {importProgress.processedRows.toLocaleString('en-SG')} of {importProgress.totalRows.toLocaleString('en-SG')} source rows processed. Completed batches stay saved. If interrupted, retry this same preview to resume.</p>}
+          {preview.storageEstimate && <p role={preview.storageEstimate.level === "review" ? "alert" : "status"}>
+            Current database size {(preview.storageEstimate.databaseBytes / 1e6).toFixed(1)} MB.
+            Source rows {preview.rawRows.toLocaleString("en-SG")}, estimated new rows {preview.storageEstimate.newRows.toLocaleString("en-SG")}, source rows already saved {preview.storageEstimate.existingRows.toLocaleString("en-SG")}.
+            Estimated database growth {(preview.storageEstimate.growthBytes / 1e6).toFixed(1)} MB.
+            Projected usage {(preview.storageEstimate.projectedBytes / 1e6).toFixed(1)} MB of {preview.storageEstimate.allowanceBytes / 1e6} MB.
+            Estimated temporary backend storage {(preview.storageEstimate.temporaryBytes / 1e6).toFixed(1)} MB.
+            Projected allowance remaining {(preview.storageEstimate.remainingBytes / 1e6).toFixed(1)} MB.
+            {preview.storageEstimate.blocked ? " This import is blocked because it could exceed the database allowance."
+              : preview.storageEstimate.level === "review" ? " Review storage capacity before importing."
+                : preview.storageEstimate.level === "monitor" ? " Monitor storage." : " Storage status is normal."}
+          </p>}
+          {importProgress && <p role="status">{busy ? 'Saving' : 'Saved progress for'} {centreById(importProgress.centreId)?.name || 'selected centre'}: {importProgress.processedRows.toLocaleString('en-SG')} of {importProgress.totalRows.toLocaleString('en-SG')} source rows processed. {largeAttendance ? "A centre is saved only after all of its batches succeed. Retry this preview to check the receipt." : "Completed batches stay saved. If interrupted, retry this same preview to resume."}</p>}
           {preview.centreCounts && <p>Large imports save in batches of up to 2,000 source rows. Keep this window open until the final centre receipt appears.</p>}
           <div className="modal-actions">
             <Button
@@ -1792,7 +1816,7 @@ function ImportDialog({
               primary
               disabled={
                 busy ||
-                !consent || !!preview.unclassified || !!preview.deniedCentres?.length ||
+                !consent || !!preview.storageEstimate?.blocked || !!preview.unclassified || !!preview.deniedCentres?.length ||
                 (!preview.ready && !preview.updatedProfiles && !preview.updatedSessions) ||
                 (mode === "replace" && confirmation !== "REPLACE ATTENDANCE")
               }

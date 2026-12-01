@@ -1,6 +1,6 @@
 import {isReportingPath} from '../shared/reporting-paths.js';
 import type {Centre} from '../shared/centres.js';
-import {MAX_IMPORT_BYTES,MAX_IMPORT_MB,DIRECT_UPLOAD_BYTES,UPLOAD_CHUNK_BYTES} from '../shared/upload-limits.js';
+import {MAX_IMPORT_BYTES,POSTGRES_ATTENDANCE_MB,MAX_IMPORT_MB,DIRECT_UPLOAD_BYTES,UPLOAD_CHUNK_BYTES} from '../shared/upload-limits.js';
 let selectedCentre: Centre | null = null;
 let centreGeneration = 0;
 let reportMode:'official'|'exploratory'='official';
@@ -145,7 +145,10 @@ function requestApi<T>(url: string, options: RequestInit = {}): Promise<T> {
     if(options.body instanceof FormData){
       const file=options.body.get('file');
       if(file&&typeof file!=='string'){
-        if(file.size>MAX_IMPORT_BYTES)return Promise.reject(Error(`Choose a file of ${MAX_IMPORT_MB} MB or less.`));
+        const largeAttendance = /^\/api\/import\/preview\?/.test(url) && new URLSearchParams(url.split("?")[1]).get("async") === "1";
+        const maxMb = largeAttendance ? POSTGRES_ATTENDANCE_MB : MAX_IMPORT_MB;
+        if(file.size>(largeAttendance ? maxMb * 1024 * 1024 : MAX_IMPORT_BYTES))
+          return Promise.reject(Error(`Choose a file of ${maxMb} MB or less.`));
         if(file.size>DIRECT_UPLOAD_BYTES){
           if([...options.body.keys()].some(k=>k!=='file')||options.body.getAll('file').length!==1)return Promise.reject(Error('Choose one import file at a time.'));
           return uploadInChunks<T>(url,options,file);

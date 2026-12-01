@@ -136,3 +136,19 @@ test("large preview responses stay bounded and every warning remains downloadabl
     await f.close();
   }
 });
+test("large attendance XLSX preserves source row numbers and rejects formulas", async () => {
+  const workbook = new ExcelJS.Workbook();
+  workbook.addWorksheet("Notes").addRow(["Read me"]);
+  const sheet = workbook.addWorksheet("Attendance");
+  sheet.addRow(HEADERS);
+  sheet.getRow(4).values = ["synthetic", "MALE", 65, "MALAY", "4", "Yes", "Yes",
+    "GLOW Movement", "Physical", "2026-11-01, 09:00 AM - 10:00 AM"];
+  const read = async () => readMatrix(Buffer.from(await workbook.xlsx.writeBuffer()), "attendance.xlsx",
+    undefined, 500000);
+  const matrix = await read();
+  assert.deepEqual(matrix[0], HEADERS);
+  assert.equal(matrix.length, 4);
+  assert.equal(matrix[3][0], "synthetic");
+  sheet.getRow(4).getCell(3).value = { formula: "60+5", result: 65 };
+  await assert.rejects(read, /Formula cells are not accepted/);
+});

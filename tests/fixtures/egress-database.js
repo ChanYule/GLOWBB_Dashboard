@@ -20,7 +20,7 @@ export async function egressDatabase({people=1200,sessions=1800,perSession=20,le
   const start=performance.now();
   const r=!values&&sql.includes(';')?(await engine.exec(sql)).at(-1):await engine.query(sql,values);
   const rows=r?.rows||[];
-  calls.push({kind:sql.includes('FROM glowbb.attendance a) AS attendance')?'raw-snapshot':/^\s*(SELECT|WITH)/i.test(sql)?'read':'other',rows:rows.length,bytes:Buffer.byteLength(JSON.stringify(rows)),ms:performance.now()-start});
+  calls.push({kind:/FROM (?:glowbb|centre_[a-z_]+)\.attendance a\) AS attendance/.test(sql)?'raw-snapshot':/^\s*(SELECT|WITH)/i.test(sql)?'read':'other',rows:rows.length,bytes:Buffer.byteLength(JSON.stringify(rows)),ms:performance.now()-start});
   return {rows,rowCount:r?.affectedRows||0};
  };
  let tail=Promise.resolve();

@@ -1,3 +1,4 @@
+import { Readable } from "node:stream";
 import {MAX_IMPORT_ROWS} from "../shared/upload-limits.js";
 import {performanceData,sourceCoverage} from './reporting-policy.js';
 import { createHash } from "node:crypto";
@@ -214,7 +215,7 @@ export function parseRows(matrix) {
     blank,
   };
 }
-export async function readMatrix(buffer, name, requiredHeaders = HEADERS.filter(h=>h!=='AAP Domain')) {
+export async function readMatrix(buffer, name, requiredHeaders = HEADERS.filter(h=>h!=='AAP Domain'), maxRows = MAX_IMPORT_ROWS, onWorkbookSize) {
   if (/\.csv$/i.test(name)) {
     let matrix;
     try {
@@ -234,7 +235,7 @@ export async function readMatrix(buffer, name, requiredHeaders = HEADERS.filter(
         "CSV could not be read. Check UTF-8 encoding, quoted fields and consistent column counts.",
       );
     }
-    if (matrix.length > MAX_IMPORT_ROWS + 1) throw Error(`Maximum ${MAX_IMPORT_ROWS.toLocaleString("en-SG")} attendance rows per upload.`);
+    if (matrix.length > maxRows + 1) throw Error(`Maximum ${maxRows.toLocaleString("en-SG")} attendance rows per upload.`);
     return matrix;
   }
   if (!/\.xlsx$/i.test(name))
@@ -242,13 +243,26 @@ export async function readMatrix(buffer, name, requiredHeaders = HEADERS.filter(
   if (buffer[0] !== 0x50 || buffer[1] !== 0x4b)
     throw Error("This is not a valid XLSX workbook.");
   const zip = await unzipper.Open.buffer(buffer);
-  if (
-    zip.files.length > 1000 ||
-    zip.files.reduce((n, f) => n + f.uncompressedSize, 0) > 64 * 1024 * 1024
-  )
-    throw Error(
-      "Workbook expands beyond the 64 MB safety limit. Export a smaller attendance file.",
-    );
+  const expandedBytes = zip.files.reduce((total, file) => total + file.uncompressedSize, 0);
+  const largeWorkbook = maxRows > MAX_IMPORT_ROWS;
+  const expansionLimit = largeWorkbook ? 512 : 64;
+  onWorkbookSize?.(expandedBytes);
+  if (zip.files.length > 1000 || expandedBytes > expansionLimit * 1024 ** 2)
+    throw Error(`Workbook expands beyond the ${expansionLimit} MB safety limit. Export a smaller attendance file.`);
+  if (largeWorkbook) {
+    const memoryLimit = process.constrainedMemory();
+    if (expandedBytes > 64 * 1024 ** 2 && memoryLimit && 300 * 1024 ** 2 + expandedBytes * 3 > memoryLimit)
+      throw Error("Workbook expands beyond this server's estimated processing capacity. Use smaller files or a backend with more memory.");
+    try {
+      return await readAttendanceWorkbook(buffer, requiredHeaders, maxRows);
+    } catch (error) {
+      // Some writers place worksheet entries before workbook metadata. ExcelJS's
+      // streaming reader can fail on that order, while the small-file reader is order independent.
+      if (!(error instanceof TypeError && /reading 'sheets'/.test(error.message))) throw error;
+      if (expandedBytes > 64 * 1024 ** 2)
+        throw Error("Workbook expands beyond the safe fallback size for this Excel layout. Resave it in Excel or export a UTF-8 CSV.");
+    }
+  }
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(buffer);
   const sheets = wb.worksheets.filter((s) =>
@@ -265,8 +279,8 @@ export async function readMatrix(buffer, name, requiredHeaders = HEADERS.filter(
   const s = sheets[0];
   const columnCount = s.columnCount;
   if (columnCount > 100) throw Error("Maximum 100 columns per worksheet.");
-  if (s.rowCount > MAX_IMPORT_ROWS + 1)
-    throw Error(`Maximum ${MAX_IMPORT_ROWS.toLocaleString("en-SG")} attendance rows per upload.`);
+  if (s.rowCount > maxRows + 1)
+    throw Error(`Maximum ${maxRows.toLocaleString("en-SG")} attendance rows per upload.`);
   const matrix = [];
   s.eachRow({ includeEmpty: true }, (r) =>
     matrix.push(
@@ -283,13 +297,60 @@ export async function readMatrix(buffer, name, requiredHeaders = HEADERS.filter(
   );
   return matrix;
 }
+async function readAttendanceWorkbook(buffer, requiredHeaders, maxRows) {
+  const workbook = new ExcelJS.stream.xlsx.WorkbookReader(Readable.from([buffer]), {
+    sharedStrings: "cache", styles: "cache", hyperlinks: "ignore", worksheets: "emit",
+  });
+  const requiredSheet = "Exactly one worksheet must contain all attendance headers in row 1.";
+  let matrix, validationError;
+  for await (const sheet of workbook) {
+    let selected = false;
+    for await (const row of sheet) {
+      if (validationError) continue;
+      if (row.number === 1) {
+        const labels = new Set(row.values.slice(1).map(str));
+        selected = requiredHeaders.every(header => [header].flat().some(label => labels.has(label)));
+        if (selected) {
+          if (matrix) {
+            validationError = requiredSheet;
+            continue;
+          }
+          matrix = [];
+        }
+      }
+      if (!selected) continue;
+      if (row.number > maxRows + 1) {
+        validationError = `Maximum ${maxRows.toLocaleString("en-SG")} attendance rows per upload.`;
+        continue;
+      }
+      if (row.cellCount > 100) {
+        validationError = "Maximum 100 columns per worksheet.";
+        continue;
+      }
+      const cells = [];
+      for (let index = 1; index <= row.cellCount; index++) {
+        const cell = row.getCell(index);
+        if (cell.type === ExcelJS.ValueType.Formula) {
+          validationError = "Formula cells are not accepted. Export values only.";
+          break;
+        }
+        cells.push(cell.text);
+      }
+      if (validationError) continue;
+      while (matrix.length < row.number - 1) matrix.push([]);
+      matrix.push(cells);
+    }
+  }
+  if (validationError || !matrix) throw Error(validationError || requiredSheet);
+  return matrix;
+}
 export async function readFile(buffer, name) {
   return parseRows(await readMatrix(buffer, name));
 }
 export function inspectImport(parsed, existing, mode = parsed.mode || "add") {
   const updates = new Map();
   const eventSources = new Map(), eventRows = new Map(),primarySources=new Map();
-  const missing = [];
+  let missingCount = 0;
   const original = existing;
   const originalAttendance = new Set(existing.attendance.map((a) => a.id));
   if (mode === "replace") existing = { ...existing, attendance: [] };
@@ -335,7 +396,7 @@ export function inspectImport(parsed, existing, mode = parsed.mode || "add") {
         )
       : [];
     for (const k of fields)
-      if (empty(r.participant[k])) missing.push({ row: r.row, field: k });
+      if (empty(r.participant[k])) missingCount++;
     const differences = changes.filter((k) => !empty(old[k]));
     if (
       (mode === "add" && differences.length)
@@ -387,11 +448,18 @@ export function inspectImport(parsed, existing, mode = parsed.mode || "add") {
   }
   const sessionUpdates=[];
   const oldSessions=new Map(original.sessions.map(s=>[s.id,s]));
+  const oldProgrammes = new Map(original.programmes.map(p => [p.id,p]));
+  const freshBySession = new Map();
+  for (const [index, row] of fresh.entries()) {
+    if (!freshBySession.has(row.session.id)) freshBySession.set(row.session.id, []);
+    freshBySession.get(row.session.id).push(index);
+  }
+  const updateIndexes = new Map();
   for(const [id, sources] of eventSources) {
     const old=oldSessions.get(id), values=[...sources.values()];
     if(values.length>1) {
       warnings.push({row:eventRows.get(id),message:'Conflicting Event Types within the same session. Classification retained or left unclassified; review the source before importing again.'});
-      for(let i=0;i<fresh.length;i++)if(fresh[i].session.id===id)fresh[i]={...fresh[i],session:{...fresh[i].session,optional:{...fresh[i].session.optional,...(old?.optional||{}),eventTypeRaw:old?.optional?.eventTypeRaw??null,eventTypes:old?.optional?.eventTypes||[],eventTypeConflicts:values.map(v=>v.eventTypeRaw)}}};
+      for(const i of freshBySession.get(id) || [])fresh[i]={...fresh[i],session:{...fresh[i].session,optional:{...fresh[i].session.optional,...(old?.optional||{}),eventTypeRaw:old?.optional?.eventTypeRaw??null,eventTypes:old?.optional?.eventTypes||[],eventTypeConflicts:values.map(v=>v.eventTypeRaw)}}};
       continue;
     }
     const next=values[0];
@@ -399,23 +467,23 @@ export function inspectImport(parsed, existing, mode = parsed.mode || "add") {
     if(!next.eventTypes.length)continue; // Blank/older exports never erase reviewed metadata.
     if(JSON.stringify(old.optional?.eventTypes||[])!==JSON.stringify(next.eventTypes)) {
       warnings.push({row:eventRows.get(id),message:mode==='merge'?'Reviewed merge will update this session’s Event Types; original source values remain in history.':'Existing session Event Types differ; use reviewed Merge to update metadata.'});
-      if(mode==='merge')sessionUpdates.push({id,optional:{...old.optional,...next,eventTypeHistory:[...(old.optional?.eventTypeHistory||[]),{raw:old.optional?.eventTypeRaw??null,labels:old.optional?.eventTypes||[],recordedAt:new Date().toISOString()}]}});
+      if(mode==='merge'){updateIndexes.set(id,sessionUpdates.length); sessionUpdates.push({id,optional:{...old.optional,...next,eventTypeHistory:[...(old.optional?.eventTypeHistory||[]),{raw:old.optional?.eventTypeRaw??null,labels:old.optional?.eventTypes||[],recordedAt:new Date().toISOString()}]}});}
     }
   }
   for(const [id,sources] of primarySources){
-    const values=[...sources.values()],old=oldSessions.get(id),oldProgramme=original.programmes.find(p=>p.id===(old?.programmeId||values[0].programmeId));
+    const values=[...sources.values()],old=oldSessions.get(id),oldProgramme=oldProgrammes.get(old?.programmeId||values[0].programmeId);
     const previous=old?.optional?.aapDomainRaw??oldProgramme?.domain??'';
     if(values.length>1){
       warnings.push({row:values[0].row,message:'Conflicting source AAP Domains within one session. Attendance is preserved; review the original classifications.'});
-      for(let i=0;i<fresh.length;i++)if(fresh[i].session.id===id)fresh[i]={...fresh[i],session:{...fresh[i].session,optional:{...fresh[i].session.optional,aapDomainRaw:old?previous:'',aapDomainConflicts:values.map(v=>v.raw)}}};
-      const pending=sessionUpdates.find(s=>s.id===id);if(pending)pending.optional={...pending.optional,aapDomainRaw:previous,aapDomainConflicts:values.map(v=>v.raw)};
+      for(const i of freshBySession.get(id) || [])fresh[i]={...fresh[i],session:{...fresh[i].session,optional:{...fresh[i].session.optional,aapDomainRaw:old?previous:'',aapDomainConflicts:values.map(v=>v.raw)}}};
+      const pending=sessionUpdates[updateIndexes.get(id)];if(pending)pending.optional={...pending.optional,aapDomainRaw:previous,aapDomainConflicts:values.map(v=>v.raw)};
       continue;
     }
     const next=values[0];
     if(!old||!next.raw||previous===next.raw)continue;
     warnings.push({row:next.row,message:mode==='merge'?'Reviewed merge updates the session source AAP Domain and retains its history.':'Existing session source AAP Domain differs; use reviewed Merge to update it.'});
     if(mode==='merge'){
-      const index=sessionUpdates.findIndex(s=>s.id===id),prior=index<0?old.optional||{}:sessionUpdates[index].optional;
+      const index=updateIndexes.get(id) ?? -1,prior=index<0?old.optional||{}:sessionUpdates[index].optional;
       const update={id,optional:{...prior,aapDomainRaw:next.raw,aapDomainHistory:[...(old.optional?.aapDomainHistory||[]),{raw:previous,recordedAt:new Date().toISOString()}]}};
       if(index<0)sessionUpdates.push(update);else sessionUpdates[index]=update;
     }
@@ -424,12 +492,12 @@ export function inspectImport(parsed, existing, mode = parsed.mode || "add") {
     fresh,
     sessionUpdates,
     updates: [...updates.values()],
-    missing,
+    missingCount,
     mode,
     matched: parsed.rows.filter((r) => originalAttendance.has(r.id)).length,
-    resultingAttendance: existing.attendance.length + fresh.length,
-    resultingParticipants: participants.size,
-    fingerprint: hash(original),
+    resultingAttendance: (mode === "replace" ? 0 : existing.attendanceCount ?? existing.attendance.length) + fresh.length,
+    resultingParticipants: (existing.participantCount ?? original.participants.length) + participants.size - original.participants.length,
+    fingerprint: hash(existing.attendanceCount === undefined ? original : { ...original, attendanceCount: undefined, participantCount: undefined }),
     duplicates,
     conflicts,
     warnings,

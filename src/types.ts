@@ -161,6 +161,7 @@ export type Insight = {
   programmeId?: string;
 };
 export type Preview = {
+  storageEstimate?: { databaseBytes:number; growthBytes:number; projectedBytes:number; allowanceBytes:number; monitorBytes:number; reviewBytes:number; remainingBytes:number; temporaryBytes:number; newRows:number; existingRows:number; level:"normal"|"monitor"|"review"; blocked:boolean };
   centreCounts?: Record<string,number>;
   centreSummaries?:Record<string,{rawRows:number;ready:number;duplicates:number;skipped:number;invalid:number;profileUpdates:number;sessionUpdates:number;resultingAttendance?:number;resultingProfiles?:number}>;
   classificationRevision?:number;
