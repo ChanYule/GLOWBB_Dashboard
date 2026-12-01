@@ -384,6 +384,8 @@
   border-radius: 9px;
   padding: 15px;
   font-size: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .client-quality-grid small {
   color: #758198;

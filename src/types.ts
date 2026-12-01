@@ -44,6 +44,11 @@ export type Stats = {
   multiProgramme: number;
   multiDomain: number;
   programmes: number;
+  // Canonical totals: the one period anchor shared by every page
+  // (shared/canonical-totals.js). Present on the current-period summary
+  // only — never on a per-month / per-programme / per-domain group or on
+  // the previous-period comparison.
+  canonical?: import("../shared/canonical-totals.js").CanonicalTotals;
 };
 export type Trend = Stats & { label: string; partial?: boolean };
 export type Programme = Stats & {

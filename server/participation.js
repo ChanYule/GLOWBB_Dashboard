@@ -53,6 +53,9 @@ export function participationReport(
   }
   function count(rows) {
     const people = [...new Map(rows.map((a) => [a.p.id, a.p])).values()];
+    const isSenior = (p) =>
+      p.age !== null && p.age !== undefined && p.age >= settings.seniorAge;
+    const seniors = people.filter(isSenior);
     const unique = people.length,
       ib = people.filter((p) => p.client === true).length,
       ob = people.filter((p) => p.client === false).length,
@@ -65,6 +68,11 @@ export function participationReport(
       sessions: new Set(rows.map((a) => a.s.id)).size,
       attendance: rows.length,
       unique,
+      seniorUnique: seniors.length,
+      seniorMale: seniors.filter((p) => p.gender === "MALE").length,
+      seniorMinority: seniors.filter((p) =>
+        settings.minority.includes(p.race),
+      ).length,
       ib,
       ob,
       unknownClient: unique - ib - ob,
@@ -74,6 +82,9 @@ export function participationReport(
       obPct: unique ? (ob / unique) * 100 : null,
       malePct: unique ? (male / unique) * 100 : null,
       minorityPct: unique ? (minority / unique) * 100 : null,
+      seniorUniquePct: unique
+        ? (seniors.length / unique) * 100
+        : null,
       inactive: people.filter((p) => inactive.has(p.id)).length,
       asOf: historyCutoff,
     };
@@ -116,11 +127,17 @@ export function participationReport(
     month: m,
     from: later(m + "-01", from),
     to: earlier(monthEnd(m), to),
+    // A month with no attendance rows at all renders as zeros from
+    // count([]); flag it so the table can say "No data" instead of 0,
+    // and flag the current month as partial (it only runs to today).
+    hasData: (history.get(m) || []).length > 0,
+    partial: m === now.slice(0, 7),
     ...count(history.get(m) || []),
   }));
   return {
     available: all.length > 0,
     period: { from, to, now },
+    coverage: { from: dates[0] || null, to: dates.at(-1) || null },
     month: chosen,
     months,
     rows: days,
@@ -136,6 +153,12 @@ export function participationReport(
       totals:
         "Monthly and period unique counts and programmes are deduplicated; do not add daily or monthly unique counts together.",
       days: "Blank cells mark future dates, dates outside the selected period, or dates outside available source coverage. Public holidays are not inferred.",
+      coverage:
+        dates.length === 0
+          ? "No attendance coverage in this selection."
+          : `Attendance coverage: ${dates[0]} to ${dates.at(-1)}. Months before ${dates[0].slice(0, 7)} have no imported attendance — they are not zero, they are missing. The current month is partial: it runs to today only.`,
+      seniors:
+        `Unique seniors counts distinct participants aged ${settings.seniorAge}+ with a known age in that row — the same definition as the Overview chart, so the senior column and the chart agree. The all-ages Unique column is higher by the under-${settings.seniorAge}s and people with no recorded age.`,
     },
   };
 }

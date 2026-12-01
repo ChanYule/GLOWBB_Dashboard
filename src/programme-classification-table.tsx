@@ -29,11 +29,13 @@ export function ProgrammeClassificationTable({
   reachLabel = "Unique seniors",
   onProgramme,
   print = false,
+  loading = false,
 }: {
   rows: ProgrammeClassificationRow[];
   reachLabel?: string;
   onProgramme?: (id: string) => void;
   print?: boolean;
+  loading?: boolean;
 }) {
   const [search, setSearch] = useState(""),
     [page, setPage] = useState(0);
@@ -116,6 +118,13 @@ export function ProgrammeClassificationTable({
                   ) : (
                     row.name
                   )}
+                  {row.sessions > 0 &&
+                  (row.attendance ?? 0) === 0 &&
+                  (row.unique ?? 0) === 0 ? (
+                    <span className="badge soft">
+                      Delivered — no recorded attendance
+                    </span>
+                  ) : null}
                 </th>
                 <td>{(row.combinedDomains??activityDomains(row.primaryDomain,row.subDomains)).map(domain=><span className="badge soft" key={domain}>{domain}</span>)}</td>
                 <td>{fmt(row.sessions)}</td>
@@ -142,10 +151,16 @@ export function ProgrammeClassificationTable({
             ))}
           </tbody>
         </table>
-        {!filtered.length && (
-          <p className="muted">
-            No programmes match the selected period and filters.
+        {loading ? (
+          <p className="muted" role="status">
+            Loading programme classifications…
           </p>
+        ) : (
+          !filtered.length && (
+            <p className="muted">
+              No programmes match the selected period and filters.
+            </p>
+          )
         )}
       </div>
       {!print && filtered.length > size && (

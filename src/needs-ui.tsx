@@ -822,6 +822,13 @@ export function NeedsPage({
                 senior profiles. Cohort: {report.responses.scope}. Missing
                 information does not indicate no needs.
               </p>
+              {report.responses.respondents === 0 && (
+                <p role="status" className="note">
+                  Needs data: 0 responses — do not plan from attendance
+                  alone. No interests or needs have been recorded in this
+                  cohort; this does not mean there are none.
+                </p>
+              )}
               <div className="needs-two">
                 {Object.entries(report.responses.preferences).map(([k, v]) => (
                   <ProtectedDistribution

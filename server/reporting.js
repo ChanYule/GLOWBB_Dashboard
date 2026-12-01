@@ -17,6 +17,7 @@ import { needsAnalysis } from "./needs-domain.js";
 import { materializeProfiles } from "./needs-domain.js";
 import { participationReport } from "./participation.js";
 import { programmeDomainReport as eventTypeReport } from "./event-report.js";
+import { DOMAIN_NON_ADDITIVE_NOTE } from "../shared/canonical-totals.js";
 
 export function* readBriefingState(tx, storage) {
   return storage.readPlanningState
@@ -134,7 +135,7 @@ export function* buildBriefing(
         repeat: r.repeat,
       })),
       findings: mix.findings.slice(0, 2),
-      note: "Overlapping labels describe recorded programme objectives, not achieved outcomes. Unclassified historical sessions are retained.",
+      note: DOMAIN_NON_ADDITIVE_NOTE,
     };
   }
   return {

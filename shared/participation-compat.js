@@ -9,7 +9,7 @@ export const populations = {
     seniorOnly: false,
   },
   overall: {
-    label: "All attendance participants (all ages)",
+    label: "All attendance participants (all ages) — no client rate",
     rates: false,
     registry: false,
     attendeesOnly: true,

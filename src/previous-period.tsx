@@ -12,7 +12,6 @@ export function PreviousPeriod({
   filters: Filters;
   revision: number;
 }) {
-  const [mode, setMode] = useState("none");
   const [custom, setCustom] = useState({ from: "", to: "" });
   const [applied, setApplied] = useState(custom);
   const [result, setResult] = useState<{ key: string; data: Dashboard } | null>(
@@ -45,6 +44,15 @@ export function PreviousPeriod({
     from: lastYearDay(filters.from),
     to: lastYearDay(filters.to || data.period.to),
   };
+  // Show a comparison on open instead of an empty view: prefer the
+  // previous equivalent period, then the previous completed month.
+  const [mode, setMode] = useState(() =>
+    data.previous
+      ? "equivalent"
+      : canCompare(month.from, month.to)
+        ? "month"
+        : "none",
+  );
   const range =
     mode === "custom"
       ? applied
@@ -70,7 +78,7 @@ export function PreviousPeriod({
     setError("");
     api<Dashboard>("/api/dashboard?" + key, {
       signal: abort.signal,
-      reuseForMs: 15000,
+      reuseForMs: 60000,
     })
       .then((value) => {
         if (!abort.signal.aborted) setResult({ key, data: value });
@@ -117,6 +125,15 @@ export function PreviousPeriod({
           )}
         </select>
       </label>
+      {!data.previous &&
+        !canCompare(month.from, month.to) &&
+        !canCompare(quarter.from, quarter.to) &&
+        !canCompare(lastYear.from, lastYear.to) && (
+          <p className="muted">
+            No earlier period inside recorded coverage — choose Custom
+            comparison period and pick dates.
+          </p>
+        )}
       {mode === "custom" && (
         <form
           className="work-actions"

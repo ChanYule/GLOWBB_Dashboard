@@ -90,6 +90,11 @@ export function NeedsExperience({
         <LoadingState label="Loading recorded needs…"/>
       ) : (
         <>
+          <p className="muted">
+            Visible to administrators and planners only. Small groups are
+            withheld unless the staff-analysis view applies; sensitive
+            cross-filters are restricted to this fixed protected cohort.
+          </p>
           <div className="needs-experience-grid">
           <section className="panel">
             <div className="report-section-heading">
@@ -145,6 +150,15 @@ export function NeedsExperience({
                 : `${report.responses.respondents} recorded respondents`}{" "}
               · {report.responses.scope}
             </p>
+            {report.responses.respondents === 0 && (
+              <p role="status" className="note">
+                Needs data: 0 responses — do not plan from attendance alone.
+                No interests or needs have been recorded among{" "}
+                {report.responses.eligible} eligible senior profiles in this
+                cohort; this does not mean there are none. Record voluntary
+                responses before drawing conclusions.
+              </p>
+            )}
             {responses && responses.values.length ? (
               <ProtectedDistribution
                 series={responses}

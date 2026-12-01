@@ -281,9 +281,9 @@ export function DataManagement({
             </div>
             <div className="data-stat-grid">
               {[
-                [data.counts.attendance, "Attendance entries"],
-                [data.counts.participants, "Participant records"],
-                [data.counts.programmes, "Programmes"],
+                [data.counts.attendance, "Attendance entries (all saved)"],
+                [data.counts.participants, "Participant records (stored profiles)"],
+                [data.counts.programmes, "Programmes (catalogue records)"],
               ].map(([value, label]) => (
                 <div key={label}>
                   <strong>{n(Number(value))}</strong>
@@ -291,6 +291,17 @@ export function DataManagement({
                 </div>
               ))}
             </div>
+            <p className="note">
+              These are raw saved-record counts for all history, not
+              period totals. Participant records count every stored
+              profile, including people with no attendance in the selected
+              period — the Overview figure is unique participants with
+              attendance in the period. Programmes counts every catalogue
+              record, including programmes with no attendance in the
+              period. The canonical totals on Overview, Programme Analysis
+              and Client Engagement are the period figures that agree
+              across pages.
+            </p>
           </section>
           {lastChange && (
             <div className="data-success" role="status">

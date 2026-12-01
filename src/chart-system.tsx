@@ -147,6 +147,7 @@ export function HorizontalRankingChart({
   hideOverride = false,
   allowChartActions = true,
   allowDownload = false,
+  loading = false,
 }: {
   rows: RankingRow[];
   maxValue?: number;
@@ -161,6 +162,7 @@ export function HorizontalRankingChart({
   hideOverride?: boolean;
   allowChartActions?: boolean;
   allowDownload?: boolean;
+  loading?: boolean;
 }) {
   const [mode, override, setOverride] = useChartMode(chartId);
   const percentage = denominator !== undefined && mode === "percentage";
@@ -206,6 +208,7 @@ export function HorizontalRankingChart({
     max = Math.max(maxValue || 1, ...numbers),
     range = max - min,
     zero = (-min / range) * 100;
+  if (loading) return <ChartLoadingState />;
   if (!rows.length) return <EmptyChartState />;
   const content = (suffix = "") => (
     <div
@@ -321,7 +324,7 @@ export function HorizontalRankingChart({
       {allowChartActions && (
         <div className="chart-actions">
           <button className="text-button" onClick={() => setZoom(true)}>
-            Expand chart
+            Expand {label} chart
           </button>
           {allowDownload && (
             <button className="text-button" onClick={() => exportChart("png")}>

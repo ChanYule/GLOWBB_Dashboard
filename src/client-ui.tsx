@@ -3,6 +3,7 @@ import { Coverage } from "./management";
 import { DataCompleteness } from './data-completeness';
 import { RegistrationRate } from './registration-rate';
 import type { RegistrationContext } from '../shared/registration-context.js';
+import { REGISTRY_VS_PROFILES_NOTE } from "../shared/canonical-totals.js";
 import { useEffect, useRef, useState,lazy,Suspense } from "react";
 import type { ReactNode } from "react";
 import {
@@ -567,6 +568,7 @@ export function ClientOverview({
         <p>
           Current registry compared with attendance in this reporting period.
         </p>
+        <p className="note">{REGISTRY_VS_PROFILES_NOTE}</p>
       </div>
       <div>
         <strong>{fmt(report.summary.registered)}</strong>

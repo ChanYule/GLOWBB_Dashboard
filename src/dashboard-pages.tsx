@@ -12,6 +12,7 @@ import { HorizontalRankingChart, ChartCard, MetricCard } from "./chart-system";
 import { ProgrammeDiagnosticLabels } from "./programme-diagnostic-ui";
 import { MetricHelp } from "./metric-help";
 import { activityDomains } from "../shared/activity-domains.js";
+import { DOMAIN_NON_ADDITIVE_NOTE } from "../shared/canonical-totals.js";
 import { api } from "./api";
 import { metrics } from "./view-config";
 import { DomainPortfolio } from "./management";
@@ -233,7 +234,7 @@ export function Overview({
                 </div>
               ))}
           </div>
-          <Note>A senior may attend programmes in several domains.</Note>
+          <Note>{DOMAIN_NON_ADDITIVE_NOTE}</Note>
         </Panel>
       </div>
       <Portfolio
@@ -348,7 +349,7 @@ export function Programmes({
         />
       </ChartCard>
       <Panel
-        title="Past programmes"
+        title="Programmes in this period"
         subtitle={`${list.length} programmes · senior outreach alongside delivery frequency`}
       >
         <div className="table-toolbar">

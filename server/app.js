@@ -216,7 +216,7 @@ export function createApp(
     )
       throw error(
         403,
-        "Sensitive profile filters are restricted. Use the fixed protected analysis under Who Are We Serving? or Gaps and Participation Barriers.",
+        "Sensitive profile filters are restricted. Use the fixed protected analysis under Participant Needs & Accessibility.",
       );
     next();
   });
