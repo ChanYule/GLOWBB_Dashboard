@@ -1,3 +1,4 @@
+import { useDisplayOption } from "./display-settings";
 import {ChartCard,HorizontalRankingChart} from "./chart-system";
 import { ParticipationSummary } from "./participation-summary";
 import { CanonicalTotalsStrip } from "./canonical-totals";
@@ -69,13 +70,15 @@ export function useBriefing(
 export function ReportBars({
   rows,
   maxValue,
+  denominator,
   loading = false,
 }: {
   rows: { label: string; value: number | null; detail?: string; colour?:string }[];
   maxValue?: number;
+  denominator?: number | null;
   loading?: boolean;
 }) {
-  return <HorizontalRankingChart rows={rows} maxValue={maxValue} loading={loading}/>;
+  return <HorizontalRankingChart rows={rows} maxValue={maxValue} denominator={denominator} loading={loading}/>;
 }
 export function Cards({
   data,
@@ -88,6 +91,7 @@ export function Cards({
   compact?: boolean;
   briefing: Briefing | null;
 }) {
+  const percentage = useDisplayOption("values", "number") === "percentage";
   const items = [
     [
       compact ? "Total unique participants" : "Unique seniors",
@@ -141,13 +145,21 @@ export function Cards({
             !compact ||
             !["Programmes with attendance", "Sessions with attendance"].includes(label),
         )
-        .map(([label, n, note]) => (
-          <article className="management-kpi" key={label}>
-            <span>{label}</span>
-            <strong>{fmt(n)}</strong>
-            <small>{note}</small>
-          </article>
-        ))}
+        .map(([label, n, note]) => {
+          const share = label === "Male seniors" ? data.summary.malePct
+            : label === "Minority seniors" ? data.summary.minorityPct : undefined;
+          const showShare = percentage && (label === "Male seniors" || label === "Minority seniors");
+          const displayValue = showShare
+            ? n == null || share == null ? "Unavailable" : `${fmt(share)}%`
+            : fmt(n);
+          return (
+            <article className="management-kpi" key={label}>
+              <span>{label}</span>
+              <strong>{displayValue}</strong>
+              <small>{showShare && n != null ? `${fmt(n)} recorded. ` : ""}{note}</small>
+            </article>
+          );
+        })}
     </div>
   );
 }
@@ -303,11 +315,12 @@ export function ManagementHome({
       </div>
       <div className="management-chart-grid">
         <ChartCard title="How is participation changing?" description="Distinct seniors (age 60+, age known) in each reporting period. People may appear in several periods. The monthly table also includes attendees under 60 and those with no recorded age.">
-          <TrendChart rows={data.trends} metric={audience} />
+          <TrendChart rows={data.trends} metric={audience} denominator={data.summary[audience]} />
         </ChartCard>
         <ChartCard title="Which programmes reach the most seniors?" description="Top five by unique seniors in the selected audience (All, Male or Minority seniors). Session frequency adds context." toolbar={<button className="text-button" onClick={()=>navigate('Programme Performance')}>View all programmes</button>}>
           <ReportBars
             loading={updating}
+            denominator={data.summary[audience]}
             rows={[...data.programmes]
               .sort((a, b) => b[audience] - a[audience])
               .slice(0, 5)

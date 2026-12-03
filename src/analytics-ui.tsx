@@ -210,9 +210,11 @@ export function KpiDeck({ data }: { data: Dashboard }) {
 
 export function TrendChart({
   rows,
+  denominator,
   metric = "unique",
 }: {
   rows: Trend[];
+  denominator?: number;
   metric?:
     | "unique"
     | "male"
@@ -223,9 +225,13 @@ export function TrendChart({
 }) {
   const [activeIndex, setActiveIndex] = useState<number | null>(null),
     [page, setPage] = useState(0);
+  const [mode] = useChartMode();
+  const percentage = mode === "percentage" && denominator !== undefined && denominator > 0;
+  const values = rows.map(row => percentage ? row[metric] / denominator * 100 : row[metric]);
+  const valueLabel = (value: number) => fmt(value) + (percentage ? "%" : "");
   const id = useId().replaceAll(":", ""),
     color = colors[metric],
-    max = Math.max(...rows.map((r) => r[metric]), 1);
+    max = percentage ? 100 : Math.max(...values, 1);
   const {ref,width}=useChartWidth();
   const w = Math.max(260,width),
     h = 245,
@@ -253,7 +259,7 @@ export function TrendChart({
         <strong>Not enough historical data to show a meaningful trend.</strong>
         <span>
           {rows.length
-            ? `${fmt(rows[0][metric])} ${label} in the only observed period.`
+            ? `${valueLabel(values[0])} ${percentage ? "of " : ""}${label} in the only observed period.`
             : "Import attendance or widen the date range."}
         </span>
       </div>
@@ -268,7 +274,7 @@ export function TrendChart({
         </span>
       </div>
     );
-  const points = rows.map((r, i) => `${x(i)},${y(r[metric])}`).join(" ");
+  const points = values.map((value, i) => `${x(i)},${y(value)}`).join(" ");
   const active =
     activeIndex === null ? null : rows[Math.min(activeIndex, rows.length - 1)];
   // Keep the selected value and useful landmarks visible without overlapping
@@ -276,7 +282,6 @@ export function TrendChart({
   const labelled = new Set<number>();
   const boxes: { left: number; right: number; top: number; bottom: number }[] =
     [];
-  const values = rows.map((r) => r[metric]);
   const candidates = [
     ...new Set([
       ...(activeIndex === null ? [] : [Math.min(activeIndex, rows.length - 1)]),
@@ -292,14 +297,14 @@ export function TrendChart({
   ];
   for (const i of candidates) {
     if (labelled.size >= (w<480?4:8)) break;
-    const width = fmt(rows[i][metric]).length * 14 + 12;
+    const width = valueLabel(values[i]).length * 14 + 12;
     const leftEdge =
       i === 0 ? x(i) : i === rows.length - 1 ? x(i) - width : x(i) - width / 2;
     const box = {
       left: leftEdge,
       right: leftEdge + width,
-      top: y(rows[i][metric]) - 38,
-      bottom: y(rows[i][metric]) - 8,
+      top: y(values[i]) - 38,
+      bottom: y(values[i]) - 8,
     };
     if (
       boxes.some(
@@ -329,8 +334,8 @@ export function TrendChart({
     axisBounds.push({ start, end });
     axisTicks.add(i);
   }
-  const describePeriod = (row: Trend) =>
-    `${fmt(row[metric])} ${label}${row.attendance === 0 ? " · no recorded attendance" : ""}${row.partial ? " · period in progress" : ""}`;
+  const describePeriod = (row: Trend, index: number) =>
+    `${valueLabel(values[index])} ${percentage ? "of selected-period " : ""}${label}${row.attendance === 0 ? " · no recorded attendance" : ""}${row.partial ? " · period in progress" : ""}`;
   const tablePage = Math.min(
     page,
     Math.max(0, Math.ceil(rows.length / 30) - 1),
@@ -340,7 +345,7 @@ export function TrendChart({
       <div className="chart-legend">
         <span style={{ color }}>
           <i style={{ background: color }} />
-          {label}
+          {percentage ? `Share of ${fmt(denominator)} ${label} in the selected period` : label}
         </span>
         {rows.some(row => row.partial) && <small>Hollow point = period in progress</small>}
       </div>
@@ -370,7 +375,7 @@ export function TrendChart({
               textAnchor="end"
               className="axis"
             >
-              {new Intl.NumberFormat("en-SG",{notation:max>9999?"compact":"standard",maximumFractionDigits:0}).format(tick)}
+              {new Intl.NumberFormat("en-SG",{notation:max>9999?"compact":"standard",maximumFractionDigits:0}).format(tick)}{percentage ? "%" : ""}
             </text>
           </g>
         ))}
@@ -390,7 +395,7 @@ export function TrendChart({
             {labelled.has(i) && (
               <text
                 x={x(i)}
-                y={y(r[metric]) - 13}
+                y={y(values[i]) - 13}
                 textAnchor={
                   i === 0 ? "start" : i === rows.length - 1 ? "end" : "middle"
                 }
@@ -398,12 +403,12 @@ export function TrendChart({
                 fill={color}
                 aria-hidden="true"
               >
-                {fmt(r[metric])}
+                {valueLabel(values[i])}
               </text>
             )}
             <circle
               cx={x(i)}
-              cy={y(r[metric])}
+              cy={y(values[i])}
               r={activeIndex === i ? 6 : 3.5}
               fill={r.partial ? "white" : color}
               stroke={color}
@@ -411,12 +416,12 @@ export function TrendChart({
             />
             <circle
               cx={x(i)}
-              cy={y(r[metric])}
+              cy={y(values[i])}
               r="13"
               fill="transparent"
               role="button"
               tabIndex={0}
-              aria-label={`${r.label}: ${describePeriod(r)}`}
+              aria-label={`${r.label}: ${describePeriod(r, i)}`}
               onFocus={() => setActiveIndex(i)}
               onPointerEnter={() => setActiveIndex(i)}
               onClick={() => setActiveIndex(i)}
@@ -444,7 +449,7 @@ export function TrendChart({
       </svg>
       <div className="chart-readout" aria-live="polite">
         {active
-          ? `${active.label} · ${describePeriod(active)}`
+          ? `${active.label} · ${describePeriod(active, Math.min(activeIndex ?? 0, rows.length - 1))}`
           : "Hover or focus a point to explore the exact count."}
       </div>
       <label className="chart-point-picker">
@@ -461,7 +466,7 @@ export function TrendChart({
           <option value="">Choose a period</option>
           {rows.map((r, i) => (
             <option key={r.label} value={i}>
-              {r.label} · {describePeriod(r)}
+              {r.label} · {describePeriod(r, i)}
             </option>
           ))}
         </select>
@@ -469,13 +474,13 @@ export function TrendChart({
       <details>
         <summary>View chart figures</summary>
         <div className="trend-table">
-          {rows.slice(tablePage * 30, tablePage * 30 + 30).map((r) => (
+          {rows.slice(tablePage * 30, tablePage * 30 + 30).map((r, i) => (
             <div key={r.label}>
               <span>
                 {r.label}
                 {r.partial ? " · in progress" : ""}
               </span>
-              <strong>{fmt(r[metric])}</strong>
+              <strong>{valueLabel(values[tablePage * 30 + i])}</strong>
             </div>
           ))}
         </div>

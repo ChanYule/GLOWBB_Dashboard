@@ -3000,3 +3000,27 @@ test("trend keeps the final month label clear and identifies zero attendance and
   fireEvent.change(screen.getByLabelText("Explore chart period"), { target: { value: "13" } });
   assert.match(view.container.querySelector(".chart-readout").textContent, /300 unique seniors.*period in progress/);
 });
+test("Overview percentage mode formats demographic cards and trends with explicit denominators", async () => {
+  const { Cards } = await tsImport("../src/management.tsx", import.meta.url);
+  const { DisplaySettings } = await tsImport("../src/display-settings.tsx", import.meta.url);
+  const data = dashboard();
+  data.summary = { ...data.summary, male: 25, malePct: 25, knownGender: 100, minorityPct: null };
+  const rows = [{ ...data.summary, label: "2026-10", unique: 25 }, { ...data.summary, label: "2026-11", unique: 50 }];
+  try {
+    render(React.createElement(React.Fragment, null, React.createElement(DisplaySettings),
+      React.createElement(Cards, { data, briefing: null, compact: true }),
+      React.createElement(TrendChart, { rows, denominator: 100 })));
+    const value = label => screen.getByText(label, { exact: true }).closest("article").querySelector("strong").textContent;
+    const entryCount = value("Attendance entries");
+    assert.equal(value("Male seniors"), "25");
+    fireEvent.click(screen.getByText("Display"));
+    fireEvent.change(screen.getByLabelText("Chart values"), { target: { value: "percentage" } });
+    assert.equal(value("Male seniors"), "25%");
+    assert.equal(value("Minority seniors"), "Unavailable");
+    assert.equal(value("Attendance entries"), entryCount);
+    assert.ok(screen.getByRole("button", { name: /2026-11: 50% of selected-period unique seniors/ }));
+  } finally {
+    cleanup();
+    window.localStorage.removeItem("glow.display.values");
+  }
+});
