@@ -2981,3 +2981,22 @@ test("programme classification table shows loading instead of a false no-match, 
     cleanup();
   }
 });
+test("trend keeps the final month label clear and identifies zero attendance and partial periods", () => {
+  const base = dashboard().trends[0];
+  const rows = Array.from({ length: 14 }, (_, index) => ({
+    ...base,
+    label: new Date(Date.UTC(2025, 10 + index, 1)).toISOString().slice(0, 7),
+    unique: index < 5 ? 0 : 300,
+    attendance: index < 5 ? 0 : 400,
+    partial: index === 13,
+  }));
+  const view = render(React.createElement(TrendChart, { rows }));
+  const monthLabels = [...view.container.querySelectorAll(".axis")].map(label => label.textContent);
+  assert.ok(monthLabels.includes("2025-11"));
+  assert.ok(monthLabels.includes("2026-12"));
+  assert.ok(!monthLabels.includes("2026-11"));
+  fireEvent.change(screen.getByLabelText("Explore chart period"), { target: { value: "2" } });
+  assert.match(view.container.querySelector(".chart-readout").textContent, /0 unique seniors.*no recorded attendance/);
+  fireEvent.change(screen.getByLabelText("Explore chart period"), { target: { value: "13" } });
+  assert.match(view.container.querySelector(".chart-readout").textContent, /300 unique seniors.*period in progress/);
+});

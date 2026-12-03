@@ -302,7 +302,7 @@ export function ManagementHome({
         </button>
       </div>
       <div className="management-chart-grid">
-        <ChartCard title="How is participation changing?" description="Distinct seniors (age 60+, age known) in each reporting period. People may appear in several periods. The monthly table below counts all ages, so its unique counts are higher — the gap is the under-60s and people with no recorded age.">
+        <ChartCard title="How is participation changing?" description="Distinct seniors (age 60+, age known) in each reporting period. People may appear in several periods. The monthly table also includes attendees under 60 and those with no recorded age.">
           <TrendChart rows={data.trends} metric={audience} />
         </ChartCard>
         <ChartCard title="Which programmes reach the most seniors?" description="Top five by unique seniors in the selected audience (All, Male or Minority seniors). Session frequency adds context." toolbar={<button className="text-button" onClick={()=>navigate('Programme Performance')}>View all programmes</button>}>

@@ -241,7 +241,11 @@ export function TrendChart({
         ? "seniors first recorded in this period"
         : metric === "returning"
           ? "seniors recorded before this period"
-          : "unique seniors";
+          : metric === "male"
+            ? "unique male seniors"
+            : metric === "minority"
+              ? "unique minority seniors"
+              : "unique seniors";
   if (rows.length < 2)
     return (
       <div className="chart-empty" ref={ref}>
@@ -310,6 +314,23 @@ export function TrendChart({
     boxes.push(box);
     labelled.add(i);
   }
+  // Reserve both endpoints before placing intermediate ticks. The end label
+  // is right-aligned, so a nearby centred label needs extra clearance.
+  const last = rows.length - 1;
+  const tickSpacing = Math.ceil(rows.length / (w < 480 ? 2 : 5));
+  const axisTicks = new Set<number>();
+  const axisBounds: { start: number; end: number }[] = [];
+  for (const i of [0, last, ...rows.map((_, i) => i).filter(i => i % tickSpacing === 0)]) {
+    if (axisTicks.has(i)) continue;
+    const labelWidth = rows[i].label.length * 9;
+    const start = x(i) - (i === 0 ? 0 : i === last ? labelWidth : labelWidth / 2);
+    const end = start + labelWidth;
+    if (axisBounds.some(bounds => start < bounds.end + 8 && end + 8 > bounds.start)) continue;
+    axisBounds.push({ start, end });
+    axisTicks.add(i);
+  }
+  const describePeriod = (row: Trend) =>
+    `${fmt(row[metric])} ${label}${row.attendance === 0 ? " · no recorded attendance" : ""}${row.partial ? " · period in progress" : ""}`;
   const tablePage = Math.min(
     page,
     Math.max(0, Math.ceil(rows.length / 30) - 1),
@@ -321,7 +342,7 @@ export function TrendChart({
           <i style={{ background: color }} />
           {label}
         </span>
-        <small>Hollow point = period in progress</small>
+        {rows.some(row => row.partial) && <small>Hollow point = period in progress</small>}
       </div>
       <svg
         viewBox={`0 0 ${w} ${h}`}
@@ -334,7 +355,7 @@ export function TrendChart({
             <stop offset="100%" stopColor={color} stopOpacity=".01" />
           </linearGradient>
         </defs>
-        {[0, Math.ceil(max / 2), max].map((tick) => (
+        {[...new Set([0, Math.ceil(max / 2), max])].map((tick) => (
           <g key={tick}>
             <line
               x1={left}
@@ -395,7 +416,7 @@ export function TrendChart({
               fill="transparent"
               role="button"
               tabIndex={0}
-              aria-label={`${r.label}: ${fmt(r[metric])} ${label}${r.partial ? ", period in progress" : ""}`}
+              aria-label={`${r.label}: ${describePeriod(r)}`}
               onFocus={() => setActiveIndex(i)}
               onPointerEnter={() => setActiveIndex(i)}
               onClick={() => setActiveIndex(i)}
@@ -406,8 +427,7 @@ export function TrendChart({
                 }
               }}
             />
-            {(i % Math.ceil(rows.length / (w<480?2:5)) === 0 ||
-              i === rows.length - 1) && (
+            {axisTicks.has(i) && (
               <text
                 x={x(i)}
                 y={233}
@@ -424,7 +444,7 @@ export function TrendChart({
       </svg>
       <div className="chart-readout" aria-live="polite">
         {active
-          ? `${active.label} · ${fmt(active[metric])} ${label}${active.partial ? " · period in progress" : ""}`
+          ? `${active.label} · ${describePeriod(active)}`
           : "Hover or focus a point to explore the exact count."}
       </div>
       <label className="chart-point-picker">
@@ -441,7 +461,7 @@ export function TrendChart({
           <option value="">Choose a period</option>
           {rows.map((r, i) => (
             <option key={r.label} value={i}>
-              {r.label}: {fmt(r[metric])}
+              {r.label} · {describePeriod(r)}
             </option>
           ))}
         </select>

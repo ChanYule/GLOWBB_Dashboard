@@ -13,6 +13,44 @@
 body {
   margin: 0;
 }
+.canonical-kpis {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-block: 16px;
+}
+.canonical-kpi {
+  display: grid;
+  grid-template-rows: auto auto 1fr;
+  gap: 5px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.canonical-kpi span {
+  font-weight: 600;
+}
+.canonical-kpi strong {
+  font-size: 1.65rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+.canonical-kpi small {
+  color: var(--muted);
+  font-size: 0.875rem;
+  line-height: 1.45;
+}
+@media (max-width: 900px) {
+  .canonical-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 560px) {
+  .canonical-kpis {
+    grid-template-columns: 1fr;
+  }
+}
 button,
 input,
 select,
